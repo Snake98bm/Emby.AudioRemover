@@ -70,6 +70,7 @@ namespace Emby.AudioRemover
                     W(UpdateWidget),
                     F(nameof(PluginOptions.AutoUpdate)),
                     F(nameof(PluginOptions.RestartForUpdate)),
+                    F(nameof(PluginOptions.UpdateToBeta)),
                     H("Advanced"),
                     F(nameof(PluginOptions.KeepLogDays)),
                     F(nameof(PluginOptions.ShowInSidebar)),

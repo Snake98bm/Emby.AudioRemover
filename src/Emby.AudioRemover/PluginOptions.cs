@@ -13,7 +13,7 @@ namespace Emby.AudioRemover
     // them on tabs) and what each run log lists. Lists to choose from come from the server (SettingsApi.cs).
     public class PluginOptions : EditableOptionsBase
     {
-        public override string EditorTitle => "AudioRemover v" + Plugin.VersionText;
+        public override string EditorTitle => "AudioRemover v" + Plugin.VersionText + (Plugin.IsBeta ? " (beta)" : "");
 
         public override string EditorDescription => PageDescription;
 
@@ -224,6 +224,10 @@ namespace Emby.AudioRemover
         [Description("Off: the update starts working the next time Emby restarts; the dashboard says a restart is needed.")]
         [VisibleCondition(nameof(AutoUpdate), SimpleCondition.IsTrue)]
         public bool RestartForUpdate { get; set; }
+
+        [DisplayName("Update to beta versions")]
+        [Description("Off: only normal releases are installed, and betas are skipped. On: the newest version is installed, beta or not. Turning it off later doesn't go back; the next normal release replaces the beta.")]
+        public bool UpdateToBeta { get; set; }
 
         [DisplayName("Keep run logs for (days)")]
         [Description("Older run logs are deleted when a run starts. The newest 30 are always kept, and never more than 2000.")]

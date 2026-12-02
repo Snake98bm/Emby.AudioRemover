@@ -289,7 +289,10 @@ namespace Emby.AudioRemover
 
         public override string Name => "AudioRemover";
 
-        public override string Description => "Removes foreign-language audio tracks from video files, with test mode and backups.";
+        public override string Description => "Removes foreign-language audio tracks from video files, with test mode and backups." + (IsBeta ? " This is a beta version." : "");
+
+        /// <summary>A beta build: its version has "-beta" (1.1.0-beta.1), and it came from a GitHub pre-release.</summary>
+        public static bool IsBeta => VersionText.IndexOf("-beta", StringComparison.OrdinalIgnoreCase) >= 0;
 
         public override Guid Id => new Guid("06efe7db-0598-4638-a4b2-a0917e318ca9");
 
@@ -478,7 +481,8 @@ namespace Emby.AudioRemover
             UpdateStore,
             PluginVersion.Parse(VersionText),
             PluginFile(),
-            Path.Combine(_applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "audioremover-update"));
+            Path.Combine(_applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "audioremover-update"))
+        { Beta = Options.UpdateToBeta };
 
         // Set by "Install now": the next update run installs even when installing automatically is off.
         private int _updateInstallClick;

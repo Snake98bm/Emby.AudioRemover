@@ -317,7 +317,7 @@ namespace Emby.AudioRemover
             var options = plugin.OptionsForEditing();
             return new PageDto
             {
-                Title = "AudioRemover v" + Plugin.VersionText,
+                Title = "AudioRemover v" + Plugin.VersionText + (Plugin.IsBeta ? " (beta)" : ""),
                 Description = PluginOptions.PageDescription,
                 Tabs = SettingsLayout.Page(),
                 Values = SettingsLayout.Values(options),
