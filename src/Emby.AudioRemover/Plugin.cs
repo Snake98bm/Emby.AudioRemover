@@ -573,6 +573,17 @@ namespace Emby.AudioRemover
             }
         }
 
+        /// <summary>The last clean-up scan, as kept in audioremover-cleanup-scan.json.</summary>
+        public class SavedCleanupScan
+        {
+            public DateTime ScannedUtc { get; set; }
+            public string Text { get; set; }
+            public string State { get; set; }
+            public string Key { get; set; }
+            public bool CanDelete { get; set; }
+            public List<CleanupFile> Files { get; set; }
+        }
+
         /// <summary>One line of the list under the clean-up count.</summary>
         public class CleanupFile
         {
@@ -606,26 +617,77 @@ namespace Emby.AudioRemover
             public StatusItem Done;
         }
 
-        /// <summary>A count older than this is not shown any more: look again.</summary>
-        internal static readonly TimeSpan CleanupCountLife = TimeSpan.FromHours(1);
-
         private readonly BackgroundJob<CleanupOutcome> _cleanup = new BackgroundJob<CleanupOutcome>();
+
+        /// <summary>The last scan, kept so the page shows it (with its date and time) after a restart too.</summary>
+        private string CleanupScanFile => Path.Combine(_applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "audioremover-cleanup-scan.json");
 
         /// <summary>Starts looking (unless a look or delete is going) and says what is going on.</summary>
         internal CleanupView StartCleanupLook()
         {
-            _cleanup.Start("look", () => new CleanupOutcome { Plan = PlanCleanup(_state.Load(), Options) });
+            _cleanup.Start("look", () => Saved(new CleanupOutcome { Plan = PlanCleanup(_state.Load(), Options) }));
             return CleanupState();
         }
 
         /// <summary>Starts deleting what the shown count (its key) was about, and says what is going on.</summary>
         internal CleanupView StartCleanupDelete(string key)
         {
-            _cleanup.Start("delete", () => CleanUpBackups(key));
+            _cleanup.Start("delete", () => Saved(CleanUpBackups(key)));
             return CleanupState();
         }
 
-        internal CleanupView CleanupState() => CleanupViewOf(_cleanup.Get(), Options, DateTime.UtcNow);
+        // A new count is kept on disk; after a delete the old count is out of date, so it goes.
+        private CleanupOutcome Saved(CleanupOutcome outcome)
+        {
+            try
+            {
+                if (outcome.Plan == null) { if (File.Exists(CleanupScanFile)) File.Delete(CleanupScanFile); return outcome; }
+                var view = CleanupViewOf(new BackgroundJob<CleanupOutcome>.State { Result = outcome, FinishedUtc = DateTime.UtcNow }, Options, DateTime.UtcNow);
+                var saved = new SavedCleanupScan
+                {
+                    ScannedUtc = DateTime.UtcNow, Text = view.Status?.StatusText, State = (view.Status?.Status ?? ItemStatus.None).ToString(),
+                    Key = view.Key, CanDelete = view.CanDelete, Files = view.Files
+                };
+                _applicationHost.Resolve<IJsonSerializer>().SerializeToFile(saved, CleanupScanFile);
+            }
+            catch (Exception ex)
+            {
+                _applicationHost.Resolve<ILogManager>().GetLogger("AudioRemover").Warn("AudioRemover: couldn't keep the clean-up scan: {0}", ex.Message);
+            }
+            return outcome;
+        }
+
+        internal CleanupView CleanupState()
+        {
+            var job = _cleanup.Get();
+            if (job.Running || job.Error != null || job.Result != null) return CleanupViewOf(job, Options, DateTime.UtcNow);
+            // Nothing since Emby started: the last scan from before.
+            try
+            {
+                if (!File.Exists(CleanupScanFile)) return new CleanupView();
+                return ViewOfSaved(_applicationHost.Resolve<IJsonSerializer>().DeserializeFromFile<SavedCleanupScan>(CleanupScanFile));
+            }
+            catch (Exception)
+            {
+                return new CleanupView();
+            }
+        }
+
+        /// <summary>The last scan as it was saved. Delete still works from it: the files are looked at again first, and
+        /// when anything changed since, nothing is deleted and the new count is shown.</summary>
+        internal static CleanupView ViewOfSaved(SavedCleanupScan saved)
+        {
+            if (saved == null || string.IsNullOrEmpty(saved.Text)) return new CleanupView();
+            Enum.TryParse<ItemStatus>(saved.State, out var state);
+            return new CleanupView
+            {
+                Status = new StatusItem(CleanupCaption, ScanTime(saved.ScannedUtc) + saved.Text, state),
+                Key = saved.Key, CanDelete = saved.CanDelete, Files = saved.Files ?? new List<CleanupFile>()
+            };
+        }
+
+        internal static string ScanTime(DateTime utc) =>
+            "Last scan " + utc.ToLocalTime().ToString("ddd d MMM, h:mm tt", System.Globalization.CultureInfo.InvariantCulture) + ": ";
 
         internal static CleanupView CleanupViewOf(BackgroundJob<CleanupOutcome>.State job, PluginOptions options, DateTime nowUtc)
         {
@@ -638,17 +700,17 @@ namespace Emby.AudioRemover
                     Running = true,
                     Status = new StatusItem(CleanupCaption, job.Doing == "delete"
                         ? "Deleting…" + going
-                        : "Looking through the libraries for old backup files… This can take a few minutes on a big library. You can leave this page; the count is kept for an hour." + going,
+                        : "Looking through the libraries for old backup files… This can take a few minutes on a big library. You can leave this page; the result is kept." + going,
                         ItemStatus.InProgress)
                 };
             }
             if (job.Error != null)
                 return new CleanupView { Status = new StatusItem(CleanupCaption, "That failed: " + job.Error, ItemStatus.Failed) };
             var outcome = job.Result;
-            if (outcome == null || nowUtc - job.FinishedUtc > CleanupCountLife) return new CleanupView();
+            if (outcome == null) return new CleanupView();
             if (outcome.Done != null) return new CleanupView { Status = outcome.Done, Deleted = true };
             var plan = outcome.Plan;
-            var text = (outcome.Note ?? "") + plan.Describe(options) + (plan.Anything ? " Nothing is deleted yet. The files are listed below." : "");
+            var text = ScanTime(job.FinishedUtc) + (outcome.Note ?? "") + plan.Describe(options) + (plan.Anything ? " Nothing is deleted yet. The files are listed below." : "");
             return new CleanupView
             {
                 Status = new StatusItem(CleanupCaption, text, plan.Anything || outcome.Note != null ? ItemStatus.Warning : ItemStatus.Succeeded),

@@ -295,7 +295,7 @@ define([], function () {
         // Old backups are deleted by every run. This does it now, and also finds backup files in the libraries that
         // are on no list (left behind by versions before 1.0.2). The first click only counts, and lists the files.
         // The server does the looking off the request and keeps the count, so it is still here after this page is
-        // drawn again (up to 1.0.2 the count was lost then, and nothing showed).
+        // drawn again or Emby restarts (up to 1.0.2 the count was lost then, and nothing showed).
         var cleanupTimer = null;
         function cleanupWidget() {
             var status = h('div', { class: 'sr-status', role: 'status' });

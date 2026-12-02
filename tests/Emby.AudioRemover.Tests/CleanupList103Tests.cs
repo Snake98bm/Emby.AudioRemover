@@ -82,13 +82,35 @@ namespace Emby.AudioRemover.Tests
         }
 
         [Fact]
-        public void A_count_older_than_an_hour_is_not_shown()
+        public void A_count_is_still_shown_the_next_day_with_the_time_it_was_made()
         {
-            var state = new BackgroundJob<Plugin.CleanupOutcome>.State { Result = new Plugin.CleanupOutcome { Plan = Plan() }, FinishedUtc = Now.AddMinutes(-61) };
+            var state = new BackgroundJob<Plugin.CleanupOutcome>.State { Result = new Plugin.CleanupOutcome { Plan = Plan() }, FinishedUtc = Now.AddDays(-1) };
             var view = View(state);
-            Assert.Null(view.Status);
-            Assert.False(view.CanDelete);
-            Assert.Null(view.Key);
+            Assert.StartsWith(Plugin.ScanTime(Now.AddDays(-1)), view.Status.StatusText);
+            Assert.StartsWith("Last scan ", view.Status.StatusText);
+            Assert.True(view.CanDelete);
+            Assert.Equal(3, view.Files.Count);
+        }
+
+        [Fact]
+        public void A_saved_scan_is_shown_with_its_time_its_files_and_its_delete_button()
+        {
+            var plan = Plan();
+            var live = View(new BackgroundJob<Plugin.CleanupOutcome>.State { Result = new Plugin.CleanupOutcome { Plan = plan }, FinishedUtc = Now });
+            var saved = new Plugin.SavedCleanupScan
+            {
+                ScannedUtc = Now, Text = live.Status.StatusText.Substring(Plugin.ScanTime(Now).Length), State = live.Status.Status.ToString(),
+                Key = live.Key, CanDelete = live.CanDelete, Files = live.Files
+            };
+            var json = new TestJsonSerializer();
+            var back = json.DeserializeFromString<Plugin.SavedCleanupScan>(json.SerializeToString(saved));
+            var view = Plugin.ViewOfSaved(back);
+            Assert.Equal(live.Status.StatusText, view.Status.StatusText);
+            Assert.Equal(ItemStatus.Warning, view.Status.Status);
+            Assert.Equal(plan.Key, view.Key);
+            Assert.True(view.CanDelete);
+            Assert.Equal(live.Files.Select(f => f.Path), view.Files.Select(f => f.Path));
+            Assert.Null(Plugin.ViewOfSaved(null).Status);
         }
 
         [Fact]
@@ -100,7 +122,7 @@ namespace Emby.AudioRemover.Tests
                 FinishedUtc = Now
             };
             var view = View(state);
-            Assert.StartsWith("Nothing deleted: the backups changed", view.Status.StatusText);
+            Assert.StartsWith(Plugin.ScanTime(Now) + "Nothing deleted: the backups changed", view.Status.StatusText);
             Assert.True(view.CanDelete);
             Assert.False(view.Deleted);
         }
