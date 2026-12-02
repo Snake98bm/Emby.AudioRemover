@@ -311,6 +311,8 @@ namespace Emby.AudioRemover
                 EmbeddedResourcePath = "Emby.AudioRemover.Configuration.settings.html",
                 IsMainConfigPage = true,
                 EnableInMainMenu = Options.ShowInSidebar,
+                // The sidebar's top "Server" section, next to SubRemover and SubFinder (up to 1.0.2: on its own under Advanced).
+                MenuSection = "server",
                 MenuIcon = "volume_off"
             },
             new PluginPageInfo
@@ -450,12 +452,77 @@ namespace Emby.AudioRemover
             }
         }
 
+        // ---- Updates from GitHub releases
+
+        internal UpdateStateStore UpdateStore =>
+            new UpdateStateStore(_applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, _applicationHost.Resolve<IJsonSerializer>());
+
+        /// <summary>
+        /// The DLL Emby loaded AudioRemover from, which an update replaces: the file of that name in the plugins folder (where
+        /// Emby looks at startup), else the file it was loaded from.
+        /// </summary>
+        internal string PluginFile()
+        {
+            var pluginsPath = _applicationHost.Resolve<IApplicationPaths>().PluginsPath;
+            var location = typeof(Plugin).Assembly.Location;
+            var candidates = new List<string>();
+            if (!string.IsNullOrEmpty(location)) candidates.Add(Path.Combine(pluginsPath, Path.GetFileName(location)));
+            candidates.Add(Path.Combine(pluginsPath, Updater.AssetName));
+            if (!string.IsNullOrEmpty(location)) candidates.Add(location);
+            return candidates.FirstOrDefault(File.Exists) ?? candidates[0];
+        }
+
+        internal Updater CreateUpdater() => new Updater(
+            new GitHubReleaseSource(_applicationHost.Resolve<IJsonSerializer>()),
+            UpdateStore,
+            PluginVersion.Parse(VersionText),
+            PluginFile(),
+            Path.Combine(_applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "audioremover-update"));
+
+        // Set by "Install now": the next update run installs even when installing automatically is off.
+        private int _updateInstallClick;
+
+        internal bool TakeUpdateInstallClick() => System.Threading.Interlocked.Exchange(ref _updateInstallClick, 0) == 1;
+
+        private IScheduledTaskWorker UpdateTaskWorker() =>
+            _applicationHost.Resolve<ITaskManager>().ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is UpdateTask);
+
+        /// <summary>"Check for updates now" (install = false) or "Install now".</summary>
+        internal StatusItem StartUpdate(bool install)
+        {
+            var worker = UpdateTaskWorker();
+            if (worker != null && worker.State != TaskState.Idle) return UpdateStatus().Status;
+            if (install) System.Threading.Interlocked.Exchange(ref _updateInstallClick, 1);
+            _applicationHost.Resolve<ITaskManager>().QueueIfNotRunning<UpdateTask>();
+            return new StatusItem(Updater.Caption, install ? "Installing the newest release…" : "Checking GitHub for a newer release…", ItemStatus.InProgress);
+        }
+
+        /// <summary>The update status line, the version an Install now button would install (or null), and the release's page.</summary>
+        internal (StatusItem Status, string Available, string ReleaseUrl) UpdateStatus()
+        {
+            try
+            {
+                var state = UpdateStore.Load();
+                var worker = UpdateTaskWorker();
+                if (worker != null && worker.State != TaskState.Idle)
+                    return (new StatusItem(Updater.Caption, UpdateTask.Live ?? "Checking for updates…", ItemStatus.InProgress), null, state.ReleaseUrl);
+                var (text, status, available) = Updater.Describe(state, PluginVersion.Parse(VersionText), Options.AutoUpdate);
+                return (new StatusItem(Updater.Caption, text, status), available, state.ReleaseUrl);
+            }
+            catch (Exception ex)
+            {
+                return (new StatusItem(Updater.Caption, "Update status unavailable: " + ex.Message, ItemStatus.Unknown), null, null);
+            }
+        }
+
         public const string CleanupCaption = "Clean up";
 
         internal class CleanupPlan
         {
             public List<BackupEntry> Old = new List<BackupEntry>();
             public long OldBytes;
+            /// <summary>The size of each backup in Old, in the same order (0 when it couldn't be read).</summary>
+            public List<long> OldSizes = new List<long>();
             public List<BackupCleanup.Orphan> Orphans = new List<BackupCleanup.Orphan>();
             public int Unreadable;
 
@@ -485,6 +552,110 @@ namespace Emby.AudioRemover
             }
 
             private static string Count(int n, string noun) => n + " " + noun + (n == 1 ? "" : "s");
+
+            /// <summary>Every file the count is about, for the list under it: what would be deleted first, then what is kept.</summary>
+            public List<CleanupFile> Files()
+            {
+                var files = new List<CleanupFile>();
+                for (var i = 0; i < Old.Count; i++)
+                    files.Add(new CleanupFile
+                    {
+                        Path = Old[i].BackupPath,
+                        Size = i < OldSizes.Count && OldSizes[i] > 0 ? BackupCleanup.Size(OldSizes[i]) : "",
+                        Why = "Past its time (made " + Old[i].CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ")",
+                        Delete = true
+                    });
+                foreach (var o in Deletable)
+                    files.Add(new CleanupFile { Path = o.Path, Size = BackupCleanup.Size(o.Bytes), Why = "On no list", Delete = true });
+                foreach (var o in OnlyCopies)
+                    files.Add(new CleanupFile { Path = o.Path, Size = BackupCleanup.Size(o.Bytes), Why = "Kept: its video is missing, so it may be the only copy", Delete = false });
+                return files;
+            }
+        }
+
+        /// <summary>One line of the list under the clean-up count.</summary>
+        public class CleanupFile
+        {
+            public string Path { get; set; }
+            public string Size { get; set; }
+            public string Why { get; set; }
+            /// <summary>False: shown, but never deleted.</summary>
+            public bool Delete { get; set; }
+        }
+
+        /// <summary>What the page shows for "Clean up old backup files".</summary>
+        internal class CleanupView
+        {
+            public StatusItem Status;
+            public string Key;
+            public bool CanDelete;
+            public bool Running;
+            /// <summary>True when the last thing done was a delete: the page counts its backups again.</summary>
+            public bool Deleted;
+            public List<CleanupFile> Files = new List<CleanupFile>();
+        }
+
+        /// <summary>What a look or a delete ended with.</summary>
+        internal class CleanupOutcome
+        {
+            /// <summary>The count that Delete would act on; null after a delete.</summary>
+            public CleanupPlan Plan;
+            /// <summary>Said before the count, when a delete did nothing.</summary>
+            public string Note;
+            /// <summary>The result of a delete.</summary>
+            public StatusItem Done;
+        }
+
+        /// <summary>A count older than this is not shown any more: look again.</summary>
+        internal static readonly TimeSpan CleanupCountLife = TimeSpan.FromHours(1);
+
+        private readonly BackgroundJob<CleanupOutcome> _cleanup = new BackgroundJob<CleanupOutcome>();
+
+        /// <summary>Starts looking (unless a look or delete is going) and says what is going on.</summary>
+        internal CleanupView StartCleanupLook()
+        {
+            _cleanup.Start("look", () => new CleanupOutcome { Plan = PlanCleanup(_state.Load(), Options) });
+            return CleanupState();
+        }
+
+        /// <summary>Starts deleting what the shown count (its key) was about, and says what is going on.</summary>
+        internal CleanupView StartCleanupDelete(string key)
+        {
+            _cleanup.Start("delete", () => CleanUpBackups(key));
+            return CleanupState();
+        }
+
+        internal CleanupView CleanupState() => CleanupViewOf(_cleanup.Get(), Options, DateTime.UtcNow);
+
+        internal static CleanupView CleanupViewOf(BackgroundJob<CleanupOutcome>.State job, PluginOptions options, DateTime nowUtc)
+        {
+            if (job.Running)
+            {
+                var minutes = (int)(nowUtc - job.StartedUtc).TotalMinutes;
+                var going = minutes < 1 ? "" : $" Going for {minutes} minute{(minutes == 1 ? "" : "s")}.";
+                return new CleanupView
+                {
+                    Running = true,
+                    Status = new StatusItem(CleanupCaption, job.Doing == "delete"
+                        ? "Deleting…" + going
+                        : "Looking through the libraries for old backup files… This can take a few minutes on a big library. You can leave this page; the count is kept for an hour." + going,
+                        ItemStatus.InProgress)
+                };
+            }
+            if (job.Error != null)
+                return new CleanupView { Status = new StatusItem(CleanupCaption, "That failed: " + job.Error, ItemStatus.Failed) };
+            var outcome = job.Result;
+            if (outcome == null || nowUtc - job.FinishedUtc > CleanupCountLife) return new CleanupView();
+            if (outcome.Done != null) return new CleanupView { Status = outcome.Done, Deleted = true };
+            var plan = outcome.Plan;
+            var text = (outcome.Note ?? "") + plan.Describe(options) + (plan.Anything ? " Nothing is deleted yet. The files are listed below." : "");
+            return new CleanupView
+            {
+                Status = new StatusItem(CleanupCaption, text, plan.Anything || outcome.Note != null ? ItemStatus.Warning : ItemStatus.Succeeded),
+                Key = plan.Key,
+                CanDelete = plan.Anything,
+                Files = plan.Files()
+            };
         }
 
         /// <summary>What "Clean up old backup files" would delete: the listed backups past their time, and backup files
@@ -494,31 +665,29 @@ namespace Emby.AudioRemover
             var plan = new CleanupPlan { Old = RemoveAudioTask.OldBackups(options, state, DateTime.UtcNow) };
             foreach (var entry in plan.Old)
             {
-                try { plan.OldBytes += new FileInfo(entry.BackupPath).Length; } catch (Exception) { }
+                long size = 0;
+                try { size = new FileInfo(entry.BackupPath).Length; } catch (Exception) { }
+                plan.OldBytes += size;
+                plan.OldSizes.Add(size);
             }
             var roots = _libraryManager.GetVirtualFolders().SelectMany(f => f.Locations ?? Array.Empty<string>()).ToList();
             plan.Orphans = BackupCleanup.FindOrphans(roots, state.Backups.Select(b => b.BackupPath), out plan.Unreadable);
             return plan;
         }
 
-        /// <param name="key">Null: only look and say what would be deleted. Else the key of the plan that was shown.</param>
-        internal (StatusItem Status, string Key, bool CanDelete) CleanUpBackups(string key)
+        /// <summary>Deletes what the count with this key was about. Looks again first: when the backups changed since,
+        /// nothing is deleted and the new count is the outcome.</summary>
+        internal CleanupOutcome CleanUpBackups(string key)
         {
             var options = Options;
-            if (key == null)
-            {
-                var found = PlanCleanup(_state.Load(), options);
-                return (new StatusItem(CleanupCaption, found.Describe(options) + (found.Anything ? " Nothing is deleted yet." : ""),
-                    found.Anything ? ItemStatus.Warning : ItemStatus.Succeeded), found.Key, found.Anything);
-            }
             if (!TaskGate.TryEnter())
-                return (new StatusItem(CleanupCaption, "Nothing deleted: another AudioRemover task is going. Try again when it has finished.", ItemStatus.Warning), null, false);
+                return new CleanupOutcome { Plan = PlanCleanup(_state.Load(), options), Note = "Nothing deleted: another AudioRemover task is going. Try again when it has finished. " };
             try
             {
                 var state = _state.Load();
                 var plan = PlanCleanup(state, options);
                 if (plan.Key != key)
-                    return (new StatusItem(CleanupCaption, "Nothing deleted: the backups changed since they were counted. " + plan.Describe(options), ItemStatus.Warning), plan.Key, plan.Anything);
+                    return new CleanupOutcome { Plan = plan, Note = "Nothing deleted: the backups changed since they were counted. " };
                 var log = _applicationHost.Resolve<ILogManager>().GetLogger("AudioRemover");
                 var old = RemoveAudioTask.CleanOldBackups(options, state, log, DateTime.UtcNow);
                 _state.Save(state);
@@ -541,7 +710,7 @@ namespace Emby.AudioRemover
                 var text = $"Deleted {old.Deleted + deleted} backup file{(old.Deleted + deleted == 1 ? "" : "s")} ({BackupCleanup.Size(bytes)})" +
                            (old.Gone > 0 ? $"; {old.Gone} already gone came off the list" : "") +
                            (old.Kept + failed > 0 ? $"; {old.Kept + failed} couldn't be deleted (see Emby's log) and will be tried again" : "") + ".";
-                return (new StatusItem(CleanupCaption, text, old.Kept + failed > 0 ? ItemStatus.Warning : ItemStatus.Succeeded), null, false);
+                return new CleanupOutcome { Done = new StatusItem(CleanupCaption, text, old.Kept + failed > 0 ? ItemStatus.Warning : ItemStatus.Succeeded) };
             }
             finally
             {

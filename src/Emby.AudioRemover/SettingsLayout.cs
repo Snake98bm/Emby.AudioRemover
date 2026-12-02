@@ -38,6 +38,7 @@ namespace Emby.AudioRemover
         internal const string WhisperWidget = "whisper";
         internal const string TitleCheckWidget = "titleCheck";
         internal const string SuggestionsWidget = "suggestions";
+        internal const string UpdateWidget = "update";
 
         internal sealed class TabLayout
         {
@@ -65,6 +66,10 @@ namespace Emby.AudioRemover
                     F(nameof(PluginOptions.OnlyPathContains)),
                     F(nameof(PluginOptions.ProcessNewVideos)),
                     F(nameof(PluginOptions.WaitForSubRemover)),
+                    H("Updates"),
+                    W(UpdateWidget),
+                    F(nameof(PluginOptions.AutoUpdate)),
+                    F(nameof(PluginOptions.RestartForUpdate)),
                     H("Advanced"),
                     F(nameof(PluginOptions.ShowInSidebar)),
                     F(nameof(PluginOptions.ReprocessAll))

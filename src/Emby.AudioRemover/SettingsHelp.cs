@@ -44,6 +44,21 @@ namespace Emby.AudioRemover
                 "Test mode included. It waits until no new video has come in for 3 minutes, so a whole season is one run with one log. " +
                 "Only videos in the libraries to process and matching the path filter count. 'Max videos to change per run' doesn't apply: " +
                 "every new video is done. It never runs next to another run: it waits and goes after."),
+            (SettingsTabId.Run, "Check for updates now",
+                "Asks GitHub for AudioRemover's newest release. If it's newer and 'Install updates automatically' is on, it's " +
+                "installed. Install now installs it either way. The check also runs by itself once a day at 4:45 AM; to change the " +
+                "time, go to Scheduled Tasks > AudioRemover > Check for AudioRemover updates."),
+            (SettingsTabId.Run, "Install updates automatically",
+                "Once a day AudioRemover asks GitHub (github.com/" + Core.GitHubReleaseSource.Repository + ") for its newest release. " +
+                "If that's newer than the one running, its DLL is downloaded and checked: the size and SHA-256 GitHub lists, and " +
+                "that it really is AudioRemover with that version. Then it takes the place of the current DLL in Emby's plugins " +
+                "folder. Emby only loads plugins when it starts, so the new version starts working at the next restart, and the " +
+                "dashboard says a restart is needed. A copy of the DLL it replaced is kept in the plugins' configuration folder, " +
+                "under audioremover-update/previous. Off: the daily check only says here that a new version is out."),
+            (SettingsTabId.Run, "...restart Emby to finish an update when nothing is playing",
+                "After installing an update, restarts Emby once nobody is watching, no scheduled task is running and no Live TV recording is in progress. It waits up to " +
+                "4 hours, otherwise the update waits for the next restart. Emby is restarted only once for each release. Some " +
+                "setups (some Linux services and Docker) can't restart Emby from inside; restart it yourself there."),
             (SettingsTabId.Run, "Show in the server sidebar menu",
                 "Lists AudioRemover under Advanced in the server sidebar. It's always under Plugins too. Reload the page (or restart Emby) " +
                 "after changing this."),

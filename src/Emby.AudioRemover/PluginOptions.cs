@@ -216,6 +216,15 @@ namespace Emby.AudioRemover
         [Description("Leaves a video unchanged until SubRemover has been through it, so SubRemover can first download subtitles that match the original file (hash-matched). No effect without SubRemover.")]
         public bool WaitForSubRemover { get; set; }
 
+        [DisplayName("Install updates automatically")]
+        [Description("Once a day, checks GitHub for a newer AudioRemover release and installs it. It starts working when Emby restarts.")]
+        public bool AutoUpdate { get; set; } = true;
+
+        [DisplayName("...restart Emby to finish an update when nothing is playing")]
+        [Description("Off: the update starts working the next time Emby restarts; the dashboard says a restart is needed.")]
+        [VisibleCondition(nameof(AutoUpdate), SimpleCondition.IsTrue)]
+        public bool RestartForUpdate { get; set; }
+
         [DisplayName("Show in the server sidebar menu")]
         [Description("Also lists AudioRemover in the server sidebar.")]
         public bool ShowInSidebar { get; set; } = true;

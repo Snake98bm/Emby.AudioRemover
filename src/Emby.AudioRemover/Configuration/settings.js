@@ -293,9 +293,13 @@ define([], function () {
         }
 
         // Old backups are deleted by every run. This does it now, and also finds backup files in the libraries that
-        // are on no list (left behind by versions before 1.0.2). The first click only counts.
+        // are on no list (left behind by versions before 1.0.2). The first click only counts, and lists the files.
+        // The server does the looking off the request and keeps the count, so it is still here after this page is
+        // drawn again (up to 1.0.2 the count was lost then, and nothing showed).
+        var cleanupTimer = null;
         function cleanupWidget() {
             var status = h('div', { class: 'sr-status', role: 'status' });
+            var files = h('div', { class: 'sr-cleanup-files' });
             var confirmBtn = h('button', { type: 'button', class: 'sr-btn sr-danger', text: '🗑 Delete them', onclick: deleteThem });
             confirmBtn.style.display = 'none';
             var key = null;
@@ -307,20 +311,55 @@ define([], function () {
                     confirmBtn.disabled = false;
                 };
             }
+            function listFiles(list) {
+                files.textContent = '';
+                if (!list || !list.length) return;
+                var rows = list.map(function (f) {
+                    return h('tr', { class: f.Delete ? '' : 'sr-muted' }, [
+                        h('td', { text: f.Delete ? '🗑' : '' }), h('td', { class: 'sr-path', text: f.Path }), h('td', { text: f.Size || '' }), h('td', { text: f.Why || '' })
+                    ]);
+                });
+                files.appendChild(h('table', { class: 'sr-table' }, [
+                    h('thead', {}, [h('tr', {}, [h('th', {}), h('th', { text: 'Backup file' }), h('th', { text: 'Size' }), h('th', { text: 'Why' })])]),
+                    h('tbody', {}, rows)
+                ]));
+            }
+            function show(r) {
+                if (!r) return;
+                key = r.Key || null;
+                showStatus(status, r.Status);
+                listFiles(r.Files);
+                findBtn.disabled = !!r.Running;
+                confirmBtn.disabled = false;
+                confirmBtn.style.display = r.CanDelete && !r.Running ? '' : 'none';
+                if (r.Running) watch();
+                return r;
+            }
+            // While the server is looking or deleting. Stops when this widget is no longer on the page.
+            function watch() {
+                clearTimeout(cleanupTimer);
+                cleanupTimer = setTimeout(function () {
+                    if (!status.isConnected) return;
+                    getJson('AudioRemover/CleanBackups').then(function (r) {
+                        show(r);
+                        if (!r.Running && r.Deleted) countAgain();
+                    }, watch);
+                }, 3000);
+            }
+            function countAgain() {
+                var list = el('srRestoreList');
+                if (list) list.innerHTML = '';
+                getJson('AudioRemover/Page').then(function (p) { var c = el('srBackupCount'); if (c && p.BackupCount) c.textContent = p.BackupCount; });
+            }
             function find() {
                 findBtn.disabled = true;
                 confirmBtn.style.display = 'none';
-                showStatus(status, { Caption: 'Clean up', Text: 'Looking through the libraries for old backup files… This can take a few minutes on a big library.', State: 'InProgress' });
-                postJson('AudioRemover/CleanBackups', {}).then(function (r) {
-                    findBtn.disabled = false;
-                    key = r.Key;
-                    showStatus(status, r.Status);
-                    confirmBtn.style.display = r.CanDelete ? '' : 'none';
-                    confirmBtn.disabled = false;
-                }, failed('Looking'));
+                files.textContent = '';
+                showStatus(status, { Caption: 'Clean up', Text: 'Looking through the libraries for old backup files…', State: 'InProgress' });
+                postJson('AudioRemover/CleanBackups', {}).then(show, failed('Looking'));
             }
             function deleteThem() {
-                var typed = window.prompt('Delete these backup files for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
+                var typed = window.prompt('Delete the backup files marked 🗑 in the list for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
                 if (typed === null) return;
                 if (typed.trim().toLowerCase() !== 'delete') {
                     showStatus(status, { Caption: 'Clean up', Text: 'Nothing deleted: type Delete to confirm.', State: 'Warning' });
@@ -329,22 +368,17 @@ define([], function () {
                 confirmBtn.disabled = true;
                 findBtn.disabled = true;
                 showStatus(status, { Caption: 'Clean up', Text: 'Deleting…', State: 'InProgress' });
-                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed }).then(function (r) {
-                    findBtn.disabled = false;
-                    showStatus(status, r.Status);
-                    key = r.Key;
-                    confirmBtn.style.display = r.CanDelete ? '' : 'none';
-                    confirmBtn.disabled = false;
-                    el('srRestoreList').innerHTML = '';
-                    getJson('AudioRemover/Page').then(function (p) { var c = el('srBackupCount'); if (c && p.BackupCount) c.textContent = p.BackupCount; });
-                }, failed('Deleting'));
+                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed }).then(show, failed('Deleting'));
             }
+            // A count from before this page was drawn, or a look that is still going.
+            getJson('AudioRemover/CleanBackups').then(show, function () { });
             return h('div', {}, [
                 h('div', { class: 'sr-buttons' }, [
                     findBtn, confirmBtn,
-                    h('span', { class: 'sr-muted', text: 'Counts the backups that are past their time, and backup files left behind in the libraries. Nothing is deleted until you confirm.' })
+                    h('span', { class: 'sr-muted', text: 'Counts and lists the backups that are past their time, and backup files left behind in the libraries. Nothing is deleted until you confirm.' })
                 ]),
-                status
+                status,
+                files
             ]);
         }
 
@@ -648,8 +682,61 @@ define([], function () {
             }, 3000);
         }
 
+        // ---- Updates: the status line, Check for updates now, and Install now when a newer release is out.
+
+        function showUpdate(u) {
+            var box = el('srUpdateStatus');
+            if (!box || !u) return;
+            showStatus(box, u.Status);
+            var install = el('srUpdateInstall');
+            install.style.display = u.Available ? '' : 'none';
+            install.textContent = '⬇ Install v' + (u.Available || '') + ' now';
+            var notes = el('srUpdateNotes');
+            notes.style.display = u.ReleaseUrl ? '' : 'none';
+            if (u.ReleaseUrl) notes.href = u.ReleaseUrl;
+        }
+
+        function startUpdate(install) {
+            // Unsaved changes are saved first, so the check goes by "Install updates automatically" as the page shows it.
+            (dirty ? save() : Promise.resolve(true)).then(function (ok) {
+                if (!ok) return;
+                postJson('AudioRemover/Update', { Install: install }).then(function (u) {
+                    showUpdate(u);
+                    pollUpdate(u.Status);
+                }, function (err) {
+                    errorText(err).then(function (t) { showStatus(el('srUpdateStatus'), { Caption: 'Updates', Text: 'Could not start: ' + t, State: 'Failed' }); });
+                });
+            });
+        }
+
+        var updateTimer;
+        function pollUpdate(status) {
+            clearTimeout(updateTimer);
+            if (hidden || !status || status.State !== 'InProgress') return;
+            updateTimer = setTimeout(function () {
+                getJson('AudioRemover/Update/Status').then(function (u) {
+                    showUpdate(u);
+                    pollUpdate(u.Status);
+                }, function () { pollUpdate(status); });
+            }, 3000);
+        }
+
+        function updateWidget() {
+            var node = h('div', {}, [
+                h('div', { class: 'sr-buttons' }, [
+                    h('button', { type: 'button', class: 'sr-btn', text: '🔄 Check for updates now', onclick: function () { startUpdate(false); } }),
+                    h('button', { type: 'button', class: 'sr-btn sr-primary', id: 'srUpdateInstall', style: 'display:none', onclick: function () { startUpdate(true); } }),
+                    h('a', { class: 'sr-btn', id: 'srUpdateNotes', target: '_blank', rel: 'noopener', style: 'display:none', text: 'Release notes ↗' })
+                ]),
+                h('div', { class: 'sr-status', id: 'srUpdateStatus', role: 'status' })
+            ]);
+            // Drawn once it's on the page, since showUpdate finds its parts by id.
+            setTimeout(function () { showUpdate(page.UpdateStatus); }, 0);
+            return node;
+        }
+
         var WIDGETS = { run: runWidget, quickSetup: quickSetupWidget, restore: restoreWidget, logs: logsWidget,
-            whisper: whisperWidget, titleCheck: titleCheckWidget, suggestions: suggestionsWidget };
+            whisper: whisperWidget, titleCheck: titleCheckWidget, suggestions: suggestionsWidget, update: updateWidget };
 
         // ---------------------------------------------------------------- draw
 
@@ -702,6 +789,7 @@ define([], function () {
                 draw();
                 setSaveStatus('');
                 pollIfRunning(p.Status);
+                pollUpdate(p.UpdateStatus && p.UpdateStatus.Status);
                 pollWhisper(p.Whisper);
                 pollSuggestions(p.Suggestions && p.Suggestions.Status);
             }, function (err) {
@@ -765,6 +853,6 @@ define([], function () {
         el('srRunTop').addEventListener('click', function () { showTab('Run'); runNow(); });
 
         view.addEventListener('viewshow', function () { load(); });
-        view.addEventListener('viewhide', function () { clearTimeout(pollTimer); clearTimeout(whisperTimer); clearTimeout(suggestTimer); });
+        view.addEventListener('viewhide', function () { clearTimeout(pollTimer); clearTimeout(whisperTimer); clearTimeout(suggestTimer); clearTimeout(updateTimer); });
     };
 });
