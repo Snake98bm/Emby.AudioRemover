@@ -98,6 +98,8 @@ namespace Emby.AudioRemover
     [Authenticated(Roles = "Admin")]
     public class GetBackups : IReturn<BackupListDto>
     {
+        /// <summary>Why the backup was made (a BackupReasons value), or "any" (default).</summary>
+        public string Why { get; set; }
     }
 
     [Route("/AudioRemover/Restore", "POST", Summary = "Restores the selected videos from their backups", IsHidden = true)]
@@ -109,6 +111,9 @@ namespace Emby.AudioRemover
 
         /// <summary>The selected rows, e.g. "0,3,5".</summary>
         public string Indexes { get; set; }
+
+        /// <summary>The "Why" the list was made with, as passed to GetBackups.</summary>
+        public string Why { get; set; }
     }
 
     [Route("/AudioRemover/LogView", "GET", Summary = "One run log, for the Logs tab", IsHidden = true)]
@@ -177,6 +182,9 @@ namespace Emby.AudioRemover
         public string Key { get; set; }
         public int Total { get; set; }
         public List<BackupRowDto> Items { get; set; }
+
+        /// <summary>The reasons to filter by, with how many backups have each.</summary>
+        public List<ReasonDto> Reasons { get; set; }
     }
 
     public class BackupRowDto
@@ -185,6 +193,19 @@ namespace Emby.AudioRemover
         public string Folder { get; set; }
         public string Made { get; set; }
         public bool Missing { get; set; }
+
+        /// <summary>What AudioRemover changed, one or two lines.</summary>
+        public List<string> Changes { get; set; }
+
+        /// <summary>Shown instead when nothing was recorded (older backups).</summary>
+        public string ChangesNote { get; set; }
+    }
+
+    public class ReasonDto
+    {
+        public string Value { get; set; }
+        public string Label { get; set; }
+        public int Count { get; set; }
     }
 
     public class LogViewDto
@@ -330,18 +351,21 @@ namespace Emby.AudioRemover
 
         public object Get(GetBackups request)
         {
-            var (refusal, backups) = Plugin.RestorePlan();
+            var (refusal, backups, all) = Plugin.RestorePlan(request.Why);
             return new BackupListDto
             {
                 Refusal = refusal,
                 Key = RestoreKey(backups),
                 Total = backups.Count,
+                Reasons = BackupReasons.Counts(all).Select(r => new ReasonDto { Value = r.Value, Label = r.Label, Count = r.Count }).ToList(),
                 Items = backups.Take(Plugin.RestoreListLimit).Select(b => new BackupRowDto
                 {
                     File = Path.GetFileName(b.OriginalPath),
                     Folder = Path.GetDirectoryName(b.OriginalPath),
                     Made = b.CreatedUtc.ToLocalTime().ToString("d MMM HH:mm", CultureInfo.InvariantCulture),
-                    Missing = !File.Exists(b.BackupPath)
+                    Missing = !File.Exists(b.BackupPath),
+                    Changes = b.Changes ?? new List<string>(),
+                    ChangesNote = b.Changes == null ? "Changes weren't recorded (backup made before 1.0.1)" : null
                 }).ToList()
             };
         }
@@ -350,7 +374,7 @@ namespace Emby.AudioRemover
         public object Post(StartRestore request)
         {
             var plugin = Plugin;
-            var (refusal, backups) = plugin.RestorePlan();
+            var (refusal, backups, _) = plugin.RestorePlan(request.Why);
             if (refusal != null) return Warning(refusal);
             if (string.IsNullOrEmpty(request.Key) || request.Key != RestoreKey(backups))
                 return Warning("Nothing restored: the list of backups changed. Click 'Restore originals from backups…' to see it again.");

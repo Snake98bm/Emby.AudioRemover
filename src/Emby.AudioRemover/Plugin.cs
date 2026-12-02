@@ -368,12 +368,18 @@ namespace Emby.AudioRemover
         /// Every video with a backup, newest first so what was just changed is at the top, or why the Restore button won't.
         /// The path filter isn't used: the ticks on the list decide what's restored.
         /// </summary>
-        internal (string Refusal, List<BackupEntry> Backups) RestorePlan()
+        /// <param name="why">A <see cref="Core.BackupReasons"/> value; "any" or empty for every reason.</param>
+        /// <returns>Also every backup before the reason filter, for the reason list's counts.</returns>
+        internal (string Refusal, List<BackupEntry> Backups, List<BackupEntry> All) RestorePlan(string why = null)
         {
             var busy = _applicationHost.Resolve<ITaskManager>().ScheduledTasks
                 .Any(w => (w.ScheduledTask is RemoveAudioTask || w.ScheduledTask is RestoreBackupsTask) && w.State != TaskState.Idle);
-            var backups = NewestFirst(_state.Load().Backups);
-            return (RestoreRefusal(busy, backups.Count), backups);
+            var all = _state.Load().Backups;
+            var backups = NewestFirst(Core.BackupReasons.Filter(all, why));
+            var refusal = RestoreRefusal(busy, backups.Count);
+            // Backups, just none for that reason: say so, rather than "no backups".
+            if (!busy && backups.Count == 0 && all.Count > 0) refusal = "There are no backups made for that reason.";
+            return (refusal, backups, all);
         }
 
         internal static List<BackupEntry> NewestFirst(IEnumerable<BackupEntry> backups) =>

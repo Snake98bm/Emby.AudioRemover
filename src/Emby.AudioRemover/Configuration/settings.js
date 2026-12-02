@@ -275,9 +275,14 @@ define([], function () {
             var count = h('p', { class: 'sr-help', id: 'srBackupCount', text: page.BackupCount || '' });
             var status = h('div', { class: 'sr-status', id: 'srRestoreStatus', role: 'status' });
             var list = h('div', { id: 'srRestoreList' });
+            // Filled with the reasons (and counts) the server finds once the list is shown.
+            var why = h('select', { id: 'srRestoreWhy', title: 'Why the backup was made', onchange: function () {
+                if (el('srRestoreList').childNodes.length) listBackups();
+            } }, [h('option', { value: 'any', text: 'Any reason' })]);
             return h('div', {}, [
                 count,
                 h('div', { class: 'sr-buttons' }, [
+                    h('label', { class: 'sr-muted', text: 'Why' }), why,
                     h('button', { type: 'button', class: 'sr-btn', text: '↺ Restore originals from backups…', onclick: listBackups }),
                     h('span', { class: 'sr-muted', text: 'Lists the videos with a backup to choose from. Nothing is restored until you confirm.' })
                 ]),
@@ -289,10 +294,17 @@ define([], function () {
         function listBackups() {
             var status = el('srRestoreStatus');
             var list = el('srRestoreList');
+            var whySelect = el('srRestoreWhy');
+            var why = whySelect.value || 'any';
             list.innerHTML = '';
             showStatus(status, { Text: 'Looking for backups…', State: 'InProgress' });
-            getJson('AudioRemover/Backups').then(function (r) {
+            getJson('AudioRemover/Backups', { Why: why }).then(function (r) {
                 backupList = r;
+                // The reasons, with counts; a reason that's gone falls back to "Any reason".
+                whySelect.innerHTML = '';
+                whySelect.appendChild(h('option', { value: 'any', text: 'Any reason' }));
+                (r.Reasons || []).forEach(function (x) { whySelect.appendChild(h('option', { value: x.Value, text: x.Label + ' (' + x.Count + ')' })); });
+                whySelect.value = [].some.call(whySelect.options, function (o) { return o.value === why; }) ? why : 'any';
                 if (r.Refusal) { showStatus(status, { Caption: 'Restore', Text: r.Refusal, State: 'Warning' }); return; }
                 showStatus(status, { Caption: 'Restore', State: 'Warning', Text:
                     'Tick the videos to restore, then click Restore selected. Each one is replaced by the original from its backup, ' +
@@ -318,7 +330,9 @@ define([], function () {
                     table.appendChild(h('tr', {}, [
                         h('td', {}, [box]),
                         h('td', {}, [h('div', { class: 'sr-file', text: item.File }), h('div', { class: 'sr-folder', text: item.Folder }),
-                            item.Missing ? h('div', { class: 'sr-folder', text: 'Backup missing — will be skipped.' }) : null]),
+                            item.Missing ? h('div', { class: 'sr-folder', text: 'Backup missing — will be skipped.' }) : null]
+                            .concat((item.Changes || []).map(function (line) { return h('div', { class: 'sr-change', text: line }); }))
+                            .concat(item.ChangesNote ? [h('div', { class: 'sr-change sr-unrecorded', text: item.ChangesNote })] : [])),
                         h('td', { text: item.Made })
                     ]));
                 });
@@ -329,7 +343,7 @@ define([], function () {
                     var what = picked.length === 1 ? 'this video' : 'these ' + picked.length + ' videos';
                     if (!window.confirm('Restore ' + what + '? Each one is replaced by its original from the backup, undoing what AudioRemover changed.')) return;
                     restoreBtn.disabled = true;
-                    postJson('AudioRemover/Restore', { Key: backupList.Key, Indexes: picked.join(',') }).then(function (s) {
+                    postJson('AudioRemover/Restore', { Key: backupList.Key, Indexes: picked.join(','), Why: why }).then(function (s) {
                         showStatus(status, s);
                         list.innerHTML = '';
                     }, function (err) {
@@ -338,8 +352,15 @@ define([], function () {
                     });
                 }
 
-                list.appendChild(h('div', { class: 'sr-card' }, [table, h('div', { class: 'sr-buttons' }, [restoreBtn,
+                // More than 10 rows: the table scrolls in a box 10 rows high, so the buttons stay in reach.
+                var scroller = h('div', { class: 'sr-scroll' }, [table]);
+                list.appendChild(h('div', { class: 'sr-card' }, [scroller, h('div', { class: 'sr-buttons' }, [restoreBtn,
                     h('button', { type: 'button', class: 'sr-btn', text: 'Cancel', onclick: function () { list.innerHTML = ''; showStatus(status, null); } })])]));
+                if (r.Items.length > 10) {
+                    var tenth = table.rows[10];   // rows[0] is the header
+                    scroller.style.maxHeight = (tenth.offsetTop + tenth.offsetHeight + 2) + 'px';
+                    scroller.style.overflowY = 'auto';
+                }
             }, function (err) {
                 errorText(err).then(function (t) { showStatus(status, { Caption: 'Restore', Text: 'Couldn\'t list the backups: ' + t, State: 'Failed' }); });
             });

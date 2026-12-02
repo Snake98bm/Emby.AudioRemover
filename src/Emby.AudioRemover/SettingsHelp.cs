@@ -35,7 +35,9 @@ namespace Emby.AudioRemover
                 "original file. With this on, AudioRemover leaves a video alone until SubRemover has checked it (or its hash-matched " +
                 "subtitles were looked up), so SubRemover's 'Download hash-matched subtitles before changing a video' goes first. A new " +
                 "video that has to wait is tried again every 10 minutes for a day; after that the next full run gets to it. Without " +
-                "this, AudioRemover does that look-up itself when it gets to a video first. Test mode only logs which videos would wait. " +
+                "this, AudioRemover does that look-up itself when it gets to a video first, the same way SubRemover does: a match " +
+                "named for another title is skipped, and a download whose text isn't really that language (or is machine-translated) " +
+                "is deleted and the next match tried. Test mode only logs which videos would wait. " +
                 "No effect when SubRemover isn't installed."),
             (SettingsTabId.Run, "Process new videos as they're added",
                 "When Emby adds a video (real-time monitoring or a library scan), AudioRemover checks it with these same settings, " +

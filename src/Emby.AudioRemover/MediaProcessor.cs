@@ -488,7 +488,7 @@ namespace Emby.AudioRemover
                     return false;
                 }
 
-                return Swap(path, temp, options, state);
+                return Swap(path, temp, plan, options, state);
             }
             catch (OperationCanceledException)
             {
@@ -501,7 +501,7 @@ namespace Emby.AudioRemover
             }
         }
 
-        private bool Swap(string path, string temp, PluginOptions options, AudioRemoverState state)
+        private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state)
         {
             var result = BackupManager.Replace(path, temp, options.BackupMode, options.BackupFolder);
             if (!result.Success)
@@ -511,7 +511,12 @@ namespace Emby.AudioRemover
             }
 
             if (result.Message != null) _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
-            if (result.NewBackup != null) state.Backups.Add(result.NewBackup);
+            if (result.NewBackup != null)
+            {
+                // Why it was made, for the restore list (and its "Why" filter).
+                result.NewBackup.Changes = BackupNotes.Describe(plan);
+                state.Backups.Add(result.NewBackup);
+            }
             _log.Info("AudioRemover: updated {0}{1}", path, result.BackupPath != null ? " (backup: " + result.BackupPath + ")" : " (no backup kept)");
             return true;
         }
