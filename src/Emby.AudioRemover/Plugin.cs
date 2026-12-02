@@ -635,9 +635,9 @@ namespace Emby.AudioRemover
         }
 
         /// <summary>Starts deleting what the shown count (its key) was about, and says what is going on.</summary>
-        internal CleanupView StartCleanupDelete(string key)
+        internal CleanupView StartCleanupDelete(string key, ICollection<string> selected = null)
         {
-            _cleanup.Start("delete", () => Saved(CleanUpBackups(key)));
+            _cleanup.Start("delete", () => Saved(CleanUpBackups(key, selected)));
             return CleanupState();
         }
 
@@ -744,8 +744,10 @@ namespace Emby.AudioRemover
 
         /// <summary>Deletes what the count with this key was about. Looks again first: when the backups changed since,
         /// nothing is deleted and the new count is the outcome.</summary>
-        internal CleanupOutcome CleanUpBackups(string key)
+        /// <param name="selected">The backup files ticked on the list; null deletes every one marked 🗑.</param>
+        internal CleanupOutcome CleanUpBackups(string key, ICollection<string> selected = null)
         {
+            var ticked = selected == null ? null : new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase);
             var options = Options;
             if (!TaskGate.TryEnter())
                 return new CleanupOutcome { Plan = PlanCleanup(_state.Load(), options), Note = "Nothing deleted: another AudioRemover task is going. Try again when it has finished. " };
@@ -756,12 +758,16 @@ namespace Emby.AudioRemover
                 if (plan.Key != key)
                     return new CleanupOutcome { Plan = plan, Note = "Nothing deleted: the backups changed since they were counted. " };
                 var log = _applicationHost.Resolve<ILogManager>().GetLogger("AudioRemover");
-                var old = RemoveAudioTask.CleanOldBackups(options, state, log, DateTime.UtcNow);
+                if (ticked != null && ticked.Count == 0)
+                    return new CleanupOutcome { Plan = plan, Note = "Nothing deleted: no file was ticked. " };
+                var old = RemoveAudioTask.CleanOldBackups(options, state, log, DateTime.UtcNow,
+                    ticked == null ? (Func<BackupEntry, bool>)null : b => ticked.Contains(b.BackupPath));
                 _state.Save(state);
                 int deleted = 0, failed = 0;
                 long bytes = old.Bytes;
                 foreach (var orphan in plan.Deletable)
                 {
+                    if (ticked != null && !ticked.Contains(orphan.Path)) continue;
                     if (BackupCleanup.Remove(orphan.Path, out var why) == BackupCleanup.Result.Kept)
                     {
                         failed++;
