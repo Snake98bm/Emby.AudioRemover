@@ -65,6 +65,72 @@ namespace Emby.AudioRemover.ScheduledTasks
         internal static List<BackupEntry> Matching(IEnumerable<BackupEntry> backups, string filter) =>
             backups.Where(b => PathFilter.Matches(b.OriginalPath, filter)).ToList();
 
+        /// <summary>
+        /// One backup per file. From the Restore button: the ticked backups (<paramref name="tickedBackups"/> holds their
+        /// backup paths). From Scheduled Tasks: every backup the path filter matches, without backups of an earlier file
+        /// of the same name. Where a file has several chosen, its own backup goes before one of an earlier file.
+        /// </summary>
+        internal static List<BackupEntry> Choose(IEnumerable<BackupEntry> backups, ICollection<string> tickedBackups, string filter, out List<BackupEntry> leftOut)
+        {
+            var chosen = tickedBackups != null
+                ? backups.Where(b => tickedBackups.Contains(b.BackupPath, StringComparer.OrdinalIgnoreCase)).ToList()
+                : Matching(backups, filter).Where(b => !b.Superseded).ToList();
+            var picked = new List<BackupEntry>();
+            leftOut = new List<BackupEntry>();
+            foreach (var group in chosen.GroupBy(b => b.OriginalPath, StringComparer.OrdinalIgnoreCase))
+            {
+                var pick = group.Where(b => !b.Superseded).OrderBy(b => b.CreatedUtc).FirstOrDefault()
+                           ?? group.OrderByDescending(b => b.CreatedUtc).First();
+                picked.Add(pick);
+                // Later copies of the same file are dealt with after its restore; only earlier files' backups are "left".
+                leftOut.AddRange(group.Where(b => b != pick && (b.Superseded || pick.Superseded)));
+            }
+            return picked;
+        }
+
+        /// <summary>
+        /// The backup to put back for a chosen one. A file can have more than one backup from before 1.0.8 (the backup
+        /// setting was changed in between): the oldest is the true original, the later ones are already changed copies.
+        /// A backup that is gone is forgotten; one that may only be out of reach (drive or share offline) is kept.
+        /// </summary>
+        private BackupEntry TrueOriginal(AudioRemoverState state, BackupEntry chosen)
+        {
+            var candidates = chosen.Superseded ? new List<BackupEntry> { chosen } : BackupLedger.For(state, chosen.OriginalPath);
+            foreach (var entry in candidates)
+            {
+                if (File.Exists(entry.BackupPath)) return entry;
+                if (Storage.MayBeOffline(entry.BackupPath))
+                {
+                    _log.Warn("AudioRemover: backup {0} can't be reached right now (drive or share offline?). Nothing restored for {1}; the backup stays on the list.",
+                        entry.BackupPath, entry.OriginalPath);
+                    return null;
+                }
+                _log.Warn("AudioRemover: backup {0} is missing, forgetting it", entry.BackupPath);
+                state.Backups.Remove(entry);
+            }
+            return null;
+        }
+
+        // The original is back: later backups of the same file hold copies AudioRemover had already changed. Restoring one
+        // would undo the restore, so they go.
+        private void DropLaterCopies(AudioRemoverState state, string path)
+        {
+            foreach (var later in BackupLedger.For(state, path))
+            {
+                try
+                {
+                    if (File.Exists(later.BackupPath)) File.Delete(later.BackupPath);
+                    else if (Storage.MayBeOffline(later.BackupPath)) continue;
+                    state.Backups.Remove(later);
+                    _log.Info("AudioRemover: deleted the later backup {0}: it held an already changed copy of {1}", later.BackupPath, path);
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn("AudioRemover: could not delete the later backup {0}: {1}", later.BackupPath, ex.Message);
+                }
+            }
+        }
+
         private void Run(RunLog runLog, CancellationToken cancellationToken, IProgress<double> progress)
         {
             var options = Plugin.Instance.Options;
@@ -72,16 +138,17 @@ namespace Emby.AudioRemover.ScheduledTasks
             var state = _store.Load();
             if (state.InProgress != null)
             {
+                if (Leftovers.PutBackOriginal(state.InProgress)) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
                 foreach (var file in Leftovers.Clean(state.InProgress)) _log.Info("AudioRemover: deleted leftover {0} from an interrupted run", file);
                 state.InProgress = null;
                 _store.Save(state);
             }
 
-            // Started from the Restore button: exactly the videos left ticked there. From Scheduled Tasks: the path filter.
+            // Started from the Restore button: exactly the backups left ticked there. From Scheduled Tasks: the path filter.
             var ticked = Plugin.Instance?.TakePendingRestore();
-            var entries = ticked != null
-                ? state.Backups.Where(b => ticked.Contains(b.OriginalPath, StringComparer.OrdinalIgnoreCase)).ToList()
-                : Matching(state.Backups, filter);
+            var entries = Choose(state.Backups, ticked, filter, out var leftOut);
+            foreach (var left in leftOut)
+                _log.Info("AudioRemover: left the backup {0} alone: one backup per file is restored in a run, and {1} has another one chosen", left.BackupPath, left.OriginalPath);
 
             runLog.Summary("AudioRemover: restoring {0} backups. Details: {1}", entries.Count, runLog.FileName);
             var restored = 0;
@@ -90,13 +157,8 @@ namespace Emby.AudioRemover.ScheduledTasks
                 cancellationToken.ThrowIfCancellationRequested();
                 progress.Report(100.0 * i / entries.Count);
 
-                var entry = entries[i];
-                if (!File.Exists(entry.BackupPath))
-                {
-                    _log.Warn("AudioRemover: backup {0} is missing, forgetting it", entry.BackupPath);
-                    state.Backups.Remove(entry);
-                    continue;
-                }
+                var entry = TrueOriginal(state, entries[i]);
+                if (entry == null) continue;
 
                 _libraryMonitor.ReportFileSystemChangeBeginning(entry.OriginalPath);
                 state.InProgress = entry.OriginalPath;
@@ -109,6 +171,7 @@ namespace Emby.AudioRemover.ScheduledTasks
                     state.MarkRestored(entry.OriginalPath);
                     restored++;
                     _log.Info("AudioRemover: restored {0}", entry.OriginalPath);
+                    if (!entry.Superseded) DropLaterCopies(state, entry.OriginalPath);
                 }
                 catch (Exception ex)
                 {

@@ -218,7 +218,11 @@ namespace Emby.AudioRemover
             (SettingsTabId.Backups, "Backup folder",
                 "Where originals are copied when 'Backup of the original file' is Backup folder."),
             (SettingsTabId.Backups, "Delete backups older than (days)",
-                "Backups older than this are deleted at the start of a run. 0 keeps them forever."),
+                "Backups older than this are deleted at the start and at the end of each run and drop off 'Restore originals from " +
+                "backups'. A backup that can't be deleted or reached stays on the list and is tried again. 0 keeps them forever. " +
+                "'Clean up old backup files' does this now and also finds backup files in the libraries that are on no list " +
+                "(left behind by versions before 1.0.2); it counts first and deletes only after you confirm. A left-behind " +
+                "backup whose video is missing is never deleted: it may be the only copy."),
             (SettingsTabId.Backups, "Restore originals from backups",
                 "Lists every video that has a backup, newest first, with nothing selected. Select the ones to restore, then click 'Yes, " +
                 "restore...': each one is replaced by its original, undoing what AudioRemover changed. " +

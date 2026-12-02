@@ -70,6 +70,12 @@ namespace Emby.AudioRemover.Core
         /// <summary>Downloads deleted straight away because their text wasn't the language asked for; they count toward
         /// the daily limit too.</summary>
         public int Rejected { get; set; }
+
+        /// <summary>
+        /// The day's download limit was reached part-way through this video: some languages were not looked up. The video
+        /// is left unchanged and looked up again; the record is kept so the day's count stays right.
+        /// </summary>
+        public bool Unfinished { get; set; }
     }
 
     /// <summary>
@@ -89,11 +95,32 @@ namespace Emby.AudioRemover.Core
             _json = json;
         }
 
-        public bool Has(string videoPath) => Load().ContainsKey(videoPath);
+        /// <summary>Looked up, with every language done. A look-up cut short by the day's limit doesn't count.</summary>
+        public bool Has(string videoPath) => Load().TryGetValue(videoPath, out var record) && record?.Unfinished != true;
+
+        /// <summary>The record of a look-up the day's limit cut short today, or null.</summary>
+        public OriginalHash UnfinishedToday(string videoPath, DateTime utcDay) =>
+            Load().TryGetValue(videoPath, out var record) && record != null && record.Unfinished && record.CheckedUtc.Date == utcDay.Date ? record : null;
 
         /// <summary>Subtitle files downloaded on this UTC day (the day providers such as OpenSubtitles count by), by either plugin.</summary>
-        public int DownloadsOn(DateTime utcDay) =>
-            Load().Values.Where(r => r.CheckedUtc.Date == utcDay.Date).Sum(r => (r.Downloaded?.Count ?? 0) + r.Rejected);
+        /// <exception cref="IOException">The file is there but can't be read now: the count is not known, and is never taken as zero.</exception>
+        public int DownloadsOn(DateTime utcDay)
+        {
+            Dictionary<string, OriginalHash> all;
+            lock (InProcess)
+            {
+                try
+                {
+                    var saved = File.Exists(_path) ? _json.DeserializeFromFile<Dictionary<string, OriginalHash>>(_path) : null;
+                    all = saved ?? new Dictionary<string, OriginalHash>();
+                }
+                catch (Exception ex)
+                {
+                    throw new IOException("the record of today's downloads can't be read: " + ex.Message, ex);
+                }
+            }
+            return all.Values.Where(r => r != null && r.CheckedUtc.Date == utcDay.Date).Sum(r => (r.Downloaded?.Count ?? 0) + r.Rejected);
+        }
 
         public Dictionary<string, OriginalHash> Load()
         {
@@ -111,6 +138,34 @@ namespace Emby.AudioRemover.Core
             }
         }
 
+        /// <summary>
+        /// For a change that is saved back: a file that can't be read is never taken as empty, or saving would wipe the
+        /// original hashes of every other video. Busy: tried again, then the change fails. Damaged: set aside under
+        /// another name and a new file is started.
+        /// </summary>
+        private Dictionary<string, OriginalHash> LoadForChange()
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    var saved = File.Exists(_path) ? _json.DeserializeFromFile<Dictionary<string, OriginalHash>>(_path) : null;
+                    if (saved == null && File.Exists(_path) && new FileInfo(_path).Length > 2) throw new InvalidDataException("the file has no records that can be read");
+                    return new Dictionary<string, OriginalHash>(saved ?? new Dictionary<string, OriginalHash>(), StringComparer.OrdinalIgnoreCase);
+                }
+                catch (IOException) when (!(attempt >= 5))
+                {
+                    System.Threading.Thread.Sleep(200);
+                }
+                catch (Exception ex) when (!(ex is IOException) || ex is InvalidDataException)
+                {
+                    var aside = _path + ".damaged-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                    File.Move(_path, aside);
+                    return new Dictionary<string, OriginalHash>(StringComparer.OrdinalIgnoreCase);
+                }
+            }
+        }
+
         public void Add(string videoPath, OriginalHash record)
         {
             lock (InProcess)
@@ -118,7 +173,7 @@ namespace Emby.AudioRemover.Core
                 // The other plugin may write at the same moment: a lock file both of them open alone.
                 using (OpenLock())
                 {
-                    var all = Load();
+                    var all = LoadForChange();
                     all[videoPath] = record;
                     var temp = _path + ".tmp";
                     _json.SerializeToFile(all, temp);
@@ -268,6 +323,7 @@ namespace Emby.AudioRemover.Core
             }
 
             var finished = false;
+            var usedToday = 0;
             await OneAtATime.WaitAsync(ct).ConfigureAwait(false);
             try
             {
@@ -281,7 +337,17 @@ namespace Emby.AudioRemover.Core
                 {
                     var today = DateTime.UtcNow.Date;
                     var used = _store.DownloadsOn(today);
-                    if (used + languages.Count > downloadsPerDay)
+                    // A look-up of this video the limit cut short earlier today: its downloads are in the day's count
+                    // already and are carried into the new record, which replaces the old one.
+                    var before = _store.UnfinishedToday(path, today);
+                    if (before != null)
+                    {
+                        record.Downloaded.AddRange(before.Downloaded ?? new List<string>());
+                        record.Rejected = before.Rejected;
+                        used -= record.Downloaded.Count + record.Rejected;
+                    }
+                    usedToday = used;
+                    if (used + record.Downloaded.Count + record.Rejected + languages.Count > downloadsPerDay)
                     {
                         if (_limitLoggedFor != today)
                         {
@@ -296,8 +362,10 @@ namespace Emby.AudioRemover.Core
                     }
                 }
 
+                var overLimit = false;
                 foreach (var language in languages)
                 {
+                    if (overLimit) break;
                     var matches = (await _subtitles.SearchSubtitles(item, language, true, false, null, ct).ConfigureAwait(false) ?? Array.Empty<MediaBrowser.Model.Providers.RemoteSubtitleInfo>())
                         .Where(r => r.IsHashMatch == true && r.IsForced != true && r.ProviderName != OcrProviderName)
                         .OrderBy(r => r.IsHearingImpaired == true)
@@ -332,6 +400,15 @@ namespace Emby.AudioRemover.Core
                             _log.Info($"{_plugin}: gave up on hash-matched {language} subtitles for {path} after {MaxTries} that weren't {language}");
                             break;
                         }
+                        // Downloads rejected as the wrong language count too: never go past the day's limit.
+                        if (mode == HashMode.Download && downloadsPerDay > 0
+                            && usedToday + record.Downloaded.Count + record.Rejected >= downloadsPerDay)
+                        {
+                            _log.Info($"{_plugin}: the {downloadsPerDay} hash-matched subtitle downloads allowed today are used up; " +
+                                      $"no more downloads for {path}");
+                            overLimit = true;
+                            break;
+                        }
                         var saved = await _subtitles.DownloadSubtitles(item, match.Id, ct).ConfigureAwait(false);
                         var notLanguage = string.IsNullOrEmpty(saved) ? null : WrongText(saved, language);
                         if (notLanguage != null)
@@ -350,6 +427,13 @@ namespace Emby.AudioRemover.Core
                     if (!any) _log.Debug($"{_plugin}: no hash-matched {language} subtitle for {path} (hash {record.Hash})");
                 }
                 finished = true;
+                if (overLimit)
+                {
+                    // Languages are left: the video must stay unchanged, or their perfect match could never be found.
+                    record.Unfinished = true;
+                    result.Check = HashCheck.TryLater;
+                    result.LimitReached = true;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -366,9 +450,20 @@ namespace Emby.AudioRemover.Core
             }
             finally
             {
-                // Saved before the next video takes its turn, so the daily count is right for it.
-                if (mode == HashMode.Download && finished) _store.Add(path, record);
-                OneAtATime.Release();
+                try
+                {
+                    // Saved before the next video takes its turn, so the daily count is right for it.
+                    if (mode == HashMode.Download && finished) _store.Add(path, record);
+                }
+                catch (Exception ex)
+                {
+                    // Never leaves the semaphore taken: that would hang every later look-up until Emby restarts.
+                    _log.Warn($"{_plugin}: couldn't save the hash record of {path} ({ex.Message}); it may be looked up again next run");
+                }
+                finally
+                {
+                    OneAtATime.Release();
+                }
             }
 
             result.Downloaded.AddRange(record.Downloaded);

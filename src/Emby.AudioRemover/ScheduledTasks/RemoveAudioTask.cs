@@ -110,10 +110,16 @@ namespace Emby.AudioRemover.ScheduledTasks
             var state = _store.Load();
             if (state.InProgress != null)
             {
+                if (Leftovers.PutBackOriginal(state.InProgress)) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
                 foreach (var file in Leftovers.Clean(state.InProgress)) _log.Info("AudioRemover: deleted leftover {0} from an interrupted run", file);
                 state.InProgress = null;
                 _store.Save(state);
             }
+
+            // Also at the start: a run that is stopped or fails never reaches the clean-up at its end, and old backups
+            // then pile up for as long as no run finishes.
+            try { CleanOldBackups(options, state); }
+            catch (Exception ex) { _log.ErrorException("AudioRemover: cleaning up old backups failed", ex); }
 
             if (options.ReprocessAll && !options.DryRun)
             {
@@ -157,7 +163,7 @@ namespace Emby.AudioRemover.ScheduledTasks
             for (var i = 0; i < items.Count; i++)
             {
                 if (cancellationToken.IsCancellationRequested) Stopped(i, items.Count, cancellationToken);
-                progress.Report(100.0 * i / items.Count);
+                progress.Report(PercentDone(i, items.Count, changes, limit));
 
                 Outcome outcome;
                 try
@@ -204,6 +210,7 @@ namespace Emby.AudioRemover.ScheduledTasks
                 NothingToDo = counts[Outcome.NothingToDo],
                 AlreadyDone = counts[Outcome.AlreadyDone],
                 Failed = counts[Outcome.Failed],
+                NoSpace = counts[Outcome.NoSpace],
                 LogFile = runLog.FileName
             };
             _store.Save(state);
@@ -211,6 +218,9 @@ namespace Emby.AudioRemover.ScheduledTasks
             progress.Report(100);
             runLog.Summary("AudioRemover finished: {0} changed, {1} would change (test mode), {2} nothing to do, {3} already done, {4} failed. Details: {5}",
                 counts[Outcome.Changed], counts[Outcome.WouldChange], counts[Outcome.NothingToDo], counts[Outcome.AlreadyDone], counts[Outcome.Failed], runLog.FileName);
+            if (counts[Outcome.NoSpace] > 0)
+                runLog.Summary("AudioRemover: {0} video{1} left unchanged because there wasn't enough free disk space to rewrite {2}. Free some space; the next run tries again.",
+                    counts[Outcome.NoSpace], counts[Outcome.NoSpace] == 1 ? " was" : "s were", counts[Outcome.NoSpace] == 1 ? "it" : "them");
             if (options.CleanTitles)
             {
                 // Above the totals, so they stay the log's last lines. One pre-built string: names may contain braces.
@@ -334,30 +344,74 @@ namespace Emby.AudioRemover.ScheduledTasks
             return path + (path.Contains("/") ? "/" : "\\");
         }
 
+        /// <summary>
+        /// How far this run is, for "Running - N% done". A run with "Videos to change per run" ends when that many are
+        /// changed, long before every video is checked: its progress is the share of that limit, not the share of all
+        /// videos. Whichever is further counts, so the number never goes back.
+        /// </summary>
+        internal static double PercentDone(int checkedSoFar, int total, int changes, int limit)
+        {
+            var ofAll = 100.0 * checkedSoFar / Math.Max(1, total);
+            var ofLimit = limit > 0 ? 100.0 * changes / limit : 0;
+            return Math.Max(0, Math.Min(100, Math.Max(ofAll, ofLimit)));
+        }
+
         private void CleanOldBackups(PluginOptions options, AudioRemoverState state)
         {
-            if (options.BackupRetentionDays <= 0) return;
-
-            var cutoff = DateTime.UtcNow.AddDays(-options.BackupRetentionDays);
-            foreach (var entry in state.Backups.Where(b => b.CreatedUtc < cutoff).ToList())
+            if (options.DryRun)
             {
-                if (options.DryRun)
-                {
+                foreach (var entry in OldBackups(options, state, DateTime.UtcNow))
                     _log.Info("AudioRemover [TEST MODE]: would delete old backup {0}", entry.BackupPath);
-                    continue;
-                }
-                try
+                return;
+            }
+            var result = CleanOldBackups(options, state, _log, DateTime.UtcNow);
+            if (result.Deleted + result.Gone > 0) _store.Save(state);
+        }
+
+        internal struct OldBackupResult
+        {
+            public int Deleted, Gone, Kept;
+            public long Bytes;
+        }
+
+        /// <summary>The backups past their "Delete backups older than (days)"; 0 keeps them forever.</summary>
+        internal static List<BackupEntry> OldBackups(PluginOptions options, AudioRemoverState state, DateTime now) =>
+            options.BackupRetentionDays <= 0
+                ? new List<BackupEntry>()
+                : state.Backups.Where(b => b.CreatedUtc < now.AddDays(-options.BackupRetentionDays)).ToList();
+
+        /// <summary>
+        /// Deletes the backups that are past their time. A backup only comes off the list when its file is really gone
+        /// (deleted now, or its folder's listing confirms it isn't there); otherwise it stays and is tried again next
+        /// time. The caller saves the state.
+        /// </summary>
+        internal static OldBackupResult CleanOldBackups(PluginOptions options, AudioRemoverState state, ILogger log, DateTime now)
+        {
+            var result = new OldBackupResult();
+            foreach (var entry in OldBackups(options, state, now))
+            {
+                long bytes = 0;
+                try { bytes = new FileInfo(entry.BackupPath).Length; } catch (Exception) { }
+                switch (BackupCleanup.Remove(entry.BackupPath, out var why))
                 {
-                    if (File.Exists(entry.BackupPath)) File.Delete(entry.BackupPath);
-                    state.Backups.Remove(entry);
-                    _log.Info("AudioRemover: deleted backup older than {0} days: {1}", options.BackupRetentionDays, entry.BackupPath);
-                }
-                catch (Exception ex)
-                {
-                    _log.ErrorException("AudioRemover: could not delete old backup {0}", ex, entry.BackupPath);
+                    case BackupCleanup.Result.Deleted:
+                        state.Backups.Remove(entry);
+                        result.Deleted++;
+                        result.Bytes += bytes;
+                        log.Info("AudioRemover: deleted backup older than {0} days: {1}", options.BackupRetentionDays, entry.BackupPath);
+                        break;
+                    case BackupCleanup.Result.AlreadyGone:
+                        state.Backups.Remove(entry);
+                        result.Gone++;
+                        log.Info("AudioRemover: backup older than {0} days was already gone, taken off the list: {1}", options.BackupRetentionDays, entry.BackupPath);
+                        break;
+                    default:
+                        result.Kept++;
+                        log.Warn("AudioRemover: could not delete old backup {0} ({1}); it stays on the list and is tried again next run", entry.BackupPath, why);
+                        break;
                 }
             }
-            if (!options.DryRun) _store.Save(state);
+            return result;
         }
     }
 }

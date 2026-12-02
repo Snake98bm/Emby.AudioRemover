@@ -21,7 +21,10 @@ namespace Emby.AudioRemover
         NothingToDo,
         WouldChange,
         Changed,
-        Failed
+        Failed,
+
+        /// <summary>Left alone for now: not enough free disk space to rewrite it. Not a failure of the video.</summary>
+        NoSpace
     }
 
     public class MediaProcessor
@@ -232,6 +235,16 @@ namespace Emby.AudioRemover
                 return Outcome.NothingToDo;
             }
 
+            // Before anything is written: is there room for the new file (and the backup copy)? A full disk leaves the
+            // video alone until a later run; it doesn't count as a failure of the video.
+            var keepsBackup = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out _) != null;
+            var noRoom = FreeSpace.ProblemFor(path, options.BackupMode, options.BackupFolder, keepsBackup);
+            if (noRoom != null)
+            {
+                _log.Warn($"AudioRemover: left {path} unchanged: {noRoom}. It is tried again in the next run.");
+                return Outcome.NoSpace;
+            }
+
             state.InProgress = path;
             store.Save(state);
             try
@@ -409,9 +422,13 @@ namespace Emby.AudioRemover
         /// Not yet rewritten by AudioRemover (no backup of it) or SubRemover (no backup beside it): its hash is still the
         /// one subtitle sites know.
         /// </summary>
-        private static bool IsOriginal(string path, AudioRemoverState state) =>
-            !state.Backups.Any(b => string.Equals(b.OriginalPath, path, StringComparison.OrdinalIgnoreCase))
-            && !File.Exists(path + ".subremover.bak");
+        private static bool IsOriginal(string path, AudioRemoverState state)
+        {
+            // A backup made before 1.0.2 has no record of the rewritten file: the video then counts as changed.
+            var stamp = MovedVideos.StampOrNull(path);
+            if (BackupLedger.For(state, path).Any(b => b.Result == null || BackupLedger.IsOurOutput(b, stamp))) return false;
+            return !File.Exists(path + ".subremover.bak");
+        }
 
         private static readonly HashSet<string> SubtitleExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -503,7 +520,16 @@ namespace Emby.AudioRemover
 
         private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state)
         {
-            var result = BackupManager.Replace(path, temp, options.BackupMode, options.BackupFolder);
+            // The backup that holds this video's original is kept; a backup of an earlier file of the same name is not it.
+            var kept = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out var replaced);
+            if (replaced)
+                _log.Info("AudioRemover: {0} has a backup, but the file was replaced by a new copy since. The new copy gets its own backup; the older one stays on the restore list.", path);
+
+            var result = BackupManager.ReplaceVideo(path, temp, options.BackupMode, options.BackupFolder, kept?.BackupPath);
+            // What was changed, for the restore list (and its "Why" filter).
+            BackupLedger.Record(state, path, result, kept, replaced, result.Success ? MovedVideos.StampOrNull(path) : null, BackupNotes.Describe(plan));
+            if (result.OlderBackupTo != null)
+                _log.Info("AudioRemover: the backup {0} belongs to an earlier file of that name; renamed it to {1}", result.OlderBackupFrom, result.OlderBackupTo);
             if (!result.Success)
             {
                 _log.Error("AudioRemover: {0}: {1}", path, result.Message);
@@ -511,12 +537,6 @@ namespace Emby.AudioRemover
             }
 
             if (result.Message != null) _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
-            if (result.NewBackup != null)
-            {
-                // Why it was made, for the restore list (and its "Why" filter).
-                result.NewBackup.Changes = BackupNotes.Describe(plan);
-                state.Backups.Add(result.NewBackup);
-            }
             _log.Info("AudioRemover: updated {0}{1}", path, result.BackupPath != null ? " (backup: " + result.BackupPath + ")" : " (no backup kept)");
             return true;
         }
