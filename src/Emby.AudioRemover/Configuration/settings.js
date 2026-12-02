@@ -303,6 +303,7 @@ define([], function () {
             var confirmBtn = h('button', { type: 'button', class: 'sr-btn sr-danger', text: '🗑 Delete them', onclick: deleteThem });
             confirmBtn.style.display = 'none';
             var key = null;
+            var boxes = [];
             var findBtn = h('button', { type: 'button', class: 'sr-btn', text: '🧹 Clean up old backup files…', onclick: find });
             function failed(what) {
                 return function (err) {
@@ -311,18 +312,41 @@ define([], function () {
                     confirmBtn.disabled = false;
                 };
             }
+            // Every file that can be deleted has a tick box, ticked to start with; the files kept have none.
+            var all = h('input', { type: 'checkbox', title: 'Select all', onchange: function () {
+                boxes.forEach(function (b) { b.checked = all.checked; });
+                updateButton();
+            } });
+            function picked() { return boxes.filter(function (b) { return b.checked; }); }
+            function updateButton() {
+                var n = picked().length;
+                confirmBtn.disabled = n === 0;
+                confirmBtn.textContent = n === 0 ? '🗑 Delete selected' : n === boxes.length ? '🗑 Delete them' : n === 1 ? '🗑 Delete this file' : '🗑 Delete ' + n + ' files';
+                all.checked = n > 0 && n === boxes.length;
+                all.indeterminate = n > 0 && n < boxes.length;
+            }
             function listFiles(list) {
                 files.textContent = '';
+                boxes = [];
                 if (!list || !list.length) return;
                 var rows = list.map(function (f) {
+                    var cell = h('td', {});
+                    if (f.Delete) {
+                        var box = h('input', { type: 'checkbox', checked: true, onchange: updateButton });
+                        box.setAttribute('data-path', f.Path);
+                        boxes.push(box);
+                        cell.appendChild(box);
+                    }
                     return h('tr', { class: f.Delete ? '' : 'sr-muted' }, [
-                        h('td', { text: f.Delete ? '🗑' : '' }), h('td', { class: 'sr-path', text: f.Path }), h('td', { text: f.Size || '' }), h('td', { text: f.Why || '' })
+                        cell, h('td', { class: 'sr-path', text: f.Path }), h('td', { text: f.Size || '' }), h('td', { text: f.Why || '' })
                     ]);
                 });
+                all.style.display = boxes.length ? '' : 'none';
                 files.appendChild(h('table', { class: 'sr-table' }, [
-                    h('thead', {}, [h('tr', {}, [h('th', {}), h('th', { text: 'Backup file' }), h('th', { text: 'Size' }), h('th', { text: 'Why' })])]),
+                    h('thead', {}, [h('tr', {}, [h('th', {}, [all]), h('th', { text: 'Backup file' }), h('th', { text: 'Size' }), h('th', { text: 'Why' })])]),
                     h('tbody', {}, rows)
                 ]));
+                updateButton();
             }
             function show(r) {
                 if (!r) return;
@@ -330,8 +354,8 @@ define([], function () {
                 showStatus(status, r.Status);
                 listFiles(r.Files);
                 findBtn.disabled = !!r.Running;
-                confirmBtn.disabled = false;
                 confirmBtn.style.display = r.CanDelete && !r.Running ? '' : 'none';
+                updateButton();
                 if (r.Running) watch();
                 return r;
             }
@@ -359,7 +383,10 @@ define([], function () {
                 postJson('AudioRemover/CleanBackups', {}).then(show, failed('Looking'));
             }
             function deleteThem() {
-                var typed = window.prompt('Delete the backup files marked 🗑 in the list for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
+                var ticked = picked();
+                if (!ticked.length) return;
+                var what = ticked.length === boxes.length ? 'the backup files ticked in the list' : ticked.length === 1 ? 'the 1 backup file ticked in the list' : 'the ' + ticked.length + ' backup files ticked in the list';
+                var typed = window.prompt('Delete ' + what + ' for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
                 if (typed === null) return;
                 if (typed.trim().toLowerCase() !== 'delete') {
                     showStatus(status, { Caption: 'Clean up', Text: 'Nothing deleted: type Delete to confirm.', State: 'Warning' });
@@ -368,14 +395,15 @@ define([], function () {
                 confirmBtn.disabled = true;
                 findBtn.disabled = true;
                 showStatus(status, { Caption: 'Clean up', Text: 'Deleting…', State: 'InProgress' });
-                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed }).then(show, failed('Deleting'));
+                var paths = ticked.length === boxes.length ? '' : ticked.map(function (b) { return b.getAttribute('data-path'); }).join('\n');
+                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed, Paths: paths }).then(show, failed('Deleting'));
             }
             // A count from before this page was drawn, or a look that is still going.
             getJson('AudioRemover/CleanBackups').then(show, function () { });
             return h('div', {}, [
                 h('div', { class: 'sr-buttons' }, [
                     findBtn, confirmBtn,
-                    h('span', { class: 'sr-muted', text: 'Counts and lists the backups that are past their time, and backup files left behind in the libraries. Nothing is deleted until you confirm.' })
+                    h('span', { class: 'sr-muted', text: 'Counts and lists the backups that are past their time, and backup files left behind in the libraries. Untick any to keep them for now (a backup past its time is still deleted by the next run). Nothing is deleted until you confirm.' })
                 ]),
                 status,
                 files

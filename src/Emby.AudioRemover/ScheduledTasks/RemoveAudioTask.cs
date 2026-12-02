@@ -383,12 +383,12 @@ namespace Emby.AudioRemover.ScheduledTasks
         /// <summary>
         /// Deletes the backups that are past their time. A backup only comes off the list when its file is really gone
         /// (deleted now, or its folder's listing confirms it isn't there); otherwise it stays and is tried again next
-        /// time. The caller saves the state.
+        /// time. The caller saves the state. With only: just those backup files (ticked in the clean-up list).
         /// </summary>
-        internal static OldBackupResult CleanOldBackups(PluginOptions options, AudioRemoverState state, ILogger log, DateTime now)
+        internal static OldBackupResult CleanOldBackups(PluginOptions options, AudioRemoverState state, ILogger log, DateTime now, ISet<string> only = null)
         {
             var result = new OldBackupResult();
-            foreach (var entry in OldBackups(options, state, now))
+            foreach (var entry in OldBackups(options, state, now).Where(e => only == null || only.Contains(e.BackupPath)))
             {
                 long bytes = 0;
                 try { bytes = new FileInfo(entry.BackupPath).Length; } catch (Exception) { }

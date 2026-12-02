@@ -175,6 +175,9 @@ namespace Emby.AudioRemover
 
         /// <summary>With Key: must be "delete" (any capitals).</summary>
         public string Confirm { get; set; }
+
+        /// <summary>With Key: the ticked files, one path per line. Empty: every file marked to delete.</summary>
+        public string Paths { get; set; }
     }
 
     public class CleanBackupsDto
@@ -500,7 +503,7 @@ namespace Emby.AudioRemover
             var delete = !string.IsNullOrEmpty(request.Key);
             if (delete && !Plugin.IsDeleteConfirmed(request.Confirm))
                 return new CleanBackupsDto { Status = Warning("Nothing deleted: type Delete to confirm.") };
-            return CleanBackupsDto.From(delete ? Plugin.StartCleanupDelete(request.Key) : Plugin.StartCleanupLook());
+            return CleanBackupsDto.From(delete ? Plugin.StartCleanupDelete(request.Key, Plugin.PickedPaths(request.Paths)) : Plugin.StartCleanupLook());
         }
 
         public object Get(GetLogView request)
