@@ -13,5 +13,8 @@ namespace Emby.AudioRemover.Core
         public static bool TryEnter() => Gate.Wait(0);
 
         public static void Exit() => Gate.Release();
+
+        /// <summary>Whether some AudioRemover task holds the gate right now (remove, restore or deleting backups).</summary>
+        public static bool IsBusy => Gate.CurrentCount == 0;
     }
 }

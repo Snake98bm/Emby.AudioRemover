@@ -129,7 +129,44 @@ namespace Emby.AudioRemover
         public string Confirm { get; set; }
     }
 
-    [Route("/AudioRemover/CleanBackups", "POST", Summary = "Counts, or deletes, old and left-behind backup files", IsHidden = true)]
+    [Route("/AudioRemover/Update", "POST", Summary = "Checks GitHub for a newer AudioRemover release, or installs it", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class StartUpdate : IReturn<UpdateStatusDto>
+    {
+        /// <summary>Install the newest release even when installing automatically is off; otherwise only check.</summary>
+        public bool Install { get; set; }
+    }
+
+    [Route("/AudioRemover/Update/Status", "GET", Summary = "The update status line", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetUpdateStatus : IReturn<UpdateStatusDto>
+    {
+    }
+
+    public class UpdateStatusDto
+    {
+        public StatusDto Status { get; set; }
+
+        /// <summary>The newer version Install now would install; null when there's none.</summary>
+        public string Available { get; set; }
+
+        /// <summary>The newest release's page on GitHub.</summary>
+        public string ReleaseUrl { get; set; }
+
+        internal static UpdateStatusDto Current(Plugin plugin)
+        {
+            var (status, available, url) = plugin.UpdateStatus();
+            return new UpdateStatusDto { Status = StatusDto.From(status), Available = available, ReleaseUrl = url };
+        }
+    }
+
+    [Route("/AudioRemover/CleanBackups", "GET", Summary = "How the count or delete of old backup files is going, and its last result", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetCleanBackups : IReturn<CleanBackupsDto>
+    {
+    }
+
+    [Route("/AudioRemover/CleanBackups", "POST", Summary = "Starts counting, or deleting, old and left-behind backup files", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class CleanBackups : IReturn<CleanBackupsDto>
     {
@@ -145,6 +182,19 @@ namespace Emby.AudioRemover
         public StatusDto Status { get; set; }
         public string Key { get; set; }
         public bool CanDelete { get; set; }
+
+        /// <summary>True: still looking or deleting; ask again with GET.</summary>
+        public bool Running { get; set; }
+        public bool Deleted { get; set; }
+
+        /// <summary>The files the count is about.</summary>
+        public List<Plugin.CleanupFile> Files { get; set; }
+
+        internal static CleanBackupsDto From(Plugin.CleanupView v) => new CleanBackupsDto
+        {
+            Status = v.Status == null ? null : StatusDto.From(v.Status), Key = v.Key, CanDelete = v.CanDelete,
+            Running = v.Running, Deleted = v.Deleted, Files = v.Files
+        };
     }
 
     [Route("/AudioRemover/LogView", "GET", Summary = "One run log, for the Logs tab", IsHidden = true)]
@@ -164,6 +214,7 @@ namespace Emby.AudioRemover
         public List<OptionDto> Languages { get; set; }
         public List<OptionDto> WhisperModels { get; set; }
         public StatusDto Status { get; set; }
+        public UpdateStatusDto UpdateStatus { get; set; }
         public StatusDto Whisper { get; set; }
         public string WhisperNote { get; set; }
         public StatusDto TitleAdsCheck { get; set; }
@@ -274,6 +325,7 @@ namespace Emby.AudioRemover
                 Languages = Plugin.LanguageChoicesFor(options.KeepLanguages).Select(c => new OptionDto { Value = c.Value, Name = c.Name }).ToList(),
                 WhisperModels = WhisperFiles.All.Select(m => new OptionDto { Value = m.Name, Name = m.Label }).ToList(),
                 Status = StatusDto.From(plugin.CurrentStatus()),
+                UpdateStatus = UpdateStatusDto.Current(plugin),
                 Whisper = StatusDto.From(plugin.WhisperStatusChecked(options)),
                 WhisperNote = PluginOptions.WhisperDownloadNote,
                 TitleAdsCheck = StatusDto.From(Plugin.CheckTitleAds(options.TitleAds, null)),
@@ -429,14 +481,26 @@ namespace Emby.AudioRemover
             return StatusDto.From(plugin.DeleteBackups(chosen));
         }
 
+        public object Post(StartUpdate request)
+        {
+            var started = Plugin.StartUpdate(request.Install);
+            var dto = UpdateStatusDto.Current(Plugin);
+            dto.Status = StatusDto.From(started);
+            return dto;
+        }
+
+        public object Get(GetUpdateStatus request) => UpdateStatusDto.Current(Plugin);
+
+        public object Get(GetCleanBackups request) => CleanBackupsDto.From(Plugin.CleanupState());
+
         // Counting changes nothing. Deleting needs the key of the count that was shown, and the typed word.
+        // Both are done off the request: the answer says "going", and GET says how it ended.
         public object Post(CleanBackups request)
         {
             var delete = !string.IsNullOrEmpty(request.Key);
             if (delete && !Plugin.IsDeleteConfirmed(request.Confirm))
                 return new CleanBackupsDto { Status = Warning("Nothing deleted: type Delete to confirm.") };
-            var (status, key, canDelete) = Plugin.CleanUpBackups(delete ? request.Key : null);
-            return new CleanBackupsDto { Status = StatusDto.From(status), Key = key, CanDelete = canDelete };
+            return CleanBackupsDto.From(delete ? Plugin.StartCleanupDelete(request.Key) : Plugin.StartCleanupLook());
         }
 
         public object Get(GetLogView request)
