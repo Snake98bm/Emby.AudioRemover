@@ -275,24 +275,93 @@ define([], function () {
             var count = h('p', { class: 'sr-help', id: 'srBackupCount', text: page.BackupCount || '' });
             var status = h('div', { class: 'sr-status', id: 'srRestoreStatus', role: 'status' });
             var list = h('div', { id: 'srRestoreList' });
+            // Filled with the reasons (and counts) the server finds once the list is shown.
+            var why = h('select', { id: 'srRestoreWhy', title: 'Why the backup was made', onchange: function () {
+                if (el('srRestoreList').childNodes.length) listBackups();
+            } }, [h('option', { value: 'any', text: 'Any reason' })]);
             return h('div', {}, [
                 count,
                 h('div', { class: 'sr-buttons' }, [
+                    h('label', { class: 'sr-muted', text: 'Why' }), why,
                     h('button', { type: 'button', class: 'sr-btn', text: '↺ Restore originals from backups…', onclick: listBackups }),
                     h('span', { class: 'sr-muted', text: 'Lists the videos with a backup to choose from. Nothing is restored until you confirm.' })
                 ]),
                 status,
-                list
+                list,
+                cleanupWidget()
+            ]);
+        }
+
+        // Old backups are deleted by every run. This does it now, and also finds backup files in the libraries that
+        // are on no list (left behind by versions before 1.0.2). The first click only counts.
+        function cleanupWidget() {
+            var status = h('div', { class: 'sr-status', role: 'status' });
+            var confirmBtn = h('button', { type: 'button', class: 'sr-btn sr-danger', text: '🗑 Delete them', onclick: deleteThem });
+            confirmBtn.style.display = 'none';
+            var key = null;
+            var findBtn = h('button', { type: 'button', class: 'sr-btn', text: '🧹 Clean up old backup files…', onclick: find });
+            function failed(what) {
+                return function (err) {
+                    errorText(err).then(function (t) { showStatus(status, { Caption: 'Clean up', Text: what + ' failed: ' + t, State: 'Failed' }); });
+                    findBtn.disabled = false;
+                    confirmBtn.disabled = false;
+                };
+            }
+            function find() {
+                findBtn.disabled = true;
+                confirmBtn.style.display = 'none';
+                showStatus(status, { Caption: 'Clean up', Text: 'Looking through the libraries for old backup files… This can take a few minutes on a big library.', State: 'InProgress' });
+                postJson('AudioRemover/CleanBackups', {}).then(function (r) {
+                    findBtn.disabled = false;
+                    key = r.Key;
+                    showStatus(status, r.Status);
+                    confirmBtn.style.display = r.CanDelete ? '' : 'none';
+                    confirmBtn.disabled = false;
+                }, failed('Looking'));
+            }
+            function deleteThem() {
+                var typed = window.prompt('Delete these backup files for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
+                if (typed === null) return;
+                if (typed.trim().toLowerCase() !== 'delete') {
+                    showStatus(status, { Caption: 'Clean up', Text: 'Nothing deleted: type Delete to confirm.', State: 'Warning' });
+                    return;
+                }
+                confirmBtn.disabled = true;
+                findBtn.disabled = true;
+                showStatus(status, { Caption: 'Clean up', Text: 'Deleting…', State: 'InProgress' });
+                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed }).then(function (r) {
+                    findBtn.disabled = false;
+                    showStatus(status, r.Status);
+                    key = r.Key;
+                    confirmBtn.style.display = r.CanDelete ? '' : 'none';
+                    confirmBtn.disabled = false;
+                    el('srRestoreList').innerHTML = '';
+                    getJson('AudioRemover/Page').then(function (p) { var c = el('srBackupCount'); if (c && p.BackupCount) c.textContent = p.BackupCount; });
+                }, failed('Deleting'));
+            }
+            return h('div', {}, [
+                h('div', { class: 'sr-buttons' }, [
+                    findBtn, confirmBtn,
+                    h('span', { class: 'sr-muted', text: 'Counts the backups that are past their time, and backup files left behind in the libraries. Nothing is deleted until you confirm.' })
+                ]),
+                status
             ]);
         }
 
         function listBackups() {
             var status = el('srRestoreStatus');
             var list = el('srRestoreList');
+            var whySelect = el('srRestoreWhy');
+            var why = whySelect.value || 'any';
             list.innerHTML = '';
             showStatus(status, { Text: 'Looking for backups…', State: 'InProgress' });
-            getJson('AudioRemover/Backups').then(function (r) {
+            getJson('AudioRemover/Backups', { Why: why }).then(function (r) {
                 backupList = r;
+                // The reasons, with counts; a reason that's gone falls back to "Any reason".
+                whySelect.innerHTML = '';
+                whySelect.appendChild(h('option', { value: 'any', text: 'Any reason' }));
+                (r.Reasons || []).forEach(function (x) { whySelect.appendChild(h('option', { value: x.Value, text: x.Label + ' (' + x.Count + ')' })); });
+                whySelect.value = [].some.call(whySelect.options, function (o) { return o.value === why; }) ? why : 'any';
                 if (r.Refusal) { showStatus(status, { Caption: 'Restore', Text: r.Refusal, State: 'Warning' }); return; }
                 showStatus(status, { Caption: 'Restore', State: 'Warning', Text:
                     'Tick the videos to restore, then click Restore selected. Each one is replaced by the original from its backup, ' +
@@ -301,9 +370,12 @@ define([], function () {
 
                 var boxes = [];
                 var restoreBtn = h('button', { type: 'button', class: 'sr-btn sr-danger', text: 'Restore selected', disabled: true, onclick: restoreSelected });
+                var deleteBtn = h('button', { type: 'button', class: 'sr-btn', text: '🗑 Delete selected backups', disabled: true, onclick: deleteSelected });
                 function updateButton() {
                     var n = boxes.filter(function (b) { return b.checked; }).length;
                     restoreBtn.disabled = n === 0;
+                    deleteBtn.disabled = n === 0;
+                    deleteBtn.textContent = n === 0 ? '🗑 Delete selected backups' : n === 1 ? '🗑 Delete this backup' : '🗑 Delete ' + n + ' backups';
                     restoreBtn.textContent = n === 0 ? 'Restore selected' : n === 1 ? 'Restore this video' : 'Restore ' + n + ' videos';
                     all.checked = n > 0 && n === boxes.length;
                 }
@@ -318,7 +390,9 @@ define([], function () {
                     table.appendChild(h('tr', {}, [
                         h('td', {}, [box]),
                         h('td', {}, [h('div', { class: 'sr-file', text: item.File }), h('div', { class: 'sr-folder', text: item.Folder }),
-                            item.Missing ? h('div', { class: 'sr-folder', text: 'Backup missing — will be skipped.' }) : null]),
+                            item.Missing ? h('div', { class: 'sr-folder', text: 'Backup missing — will be skipped.' }) : null]
+                            .concat((item.Changes || []).map(function (line) { return h('div', { class: 'sr-change', text: line }); }))
+                            .concat(item.ChangesNote ? [h('div', { class: 'sr-change sr-unrecorded', text: item.ChangesNote })] : [])),
                         h('td', { text: item.Made })
                     ]));
                 });
@@ -329,7 +403,7 @@ define([], function () {
                     var what = picked.length === 1 ? 'this video' : 'these ' + picked.length + ' videos';
                     if (!window.confirm('Restore ' + what + '? Each one is replaced by its original from the backup, undoing what AudioRemover changed.')) return;
                     restoreBtn.disabled = true;
-                    postJson('AudioRemover/Restore', { Key: backupList.Key, Indexes: picked.join(',') }).then(function (s) {
+                    postJson('AudioRemover/Restore', { Key: backupList.Key, Indexes: picked.join(','), Why: why }).then(function (s) {
                         showStatus(status, s);
                         list.innerHTML = '';
                     }, function (err) {
@@ -338,8 +412,38 @@ define([], function () {
                     });
                 }
 
-                list.appendChild(h('div', { class: 'sr-card' }, [table, h('div', { class: 'sr-buttons' }, [restoreBtn,
+                // Deleting a backup can't be undone, so the word has to be typed (any capitals); the server checks it too.
+                function deleteSelected() {
+                    var picked = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.getAttribute('data-index'); });
+                    if (!picked.length) return;
+                    var what = picked.length === 1 ? 'this backup' : 'these ' + picked.length + ' backups';
+                    var typed = window.prompt('Delete ' + what + ' for good? The ' + (picked.length === 1 ? 'video' : 'videos') +
+                        ' stay as they are now, but can never be restored. Type Delete to confirm.', '');
+                    if (typed === null) return;
+                    if (typed.trim().toLowerCase() !== 'delete') {
+                        showStatus(status, { Caption: 'Restore', Text: 'Nothing deleted: type Delete to confirm.', State: 'Warning' });
+                        return;
+                    }
+                    deleteBtn.disabled = true;
+                    postJson('AudioRemover/DeleteBackups', { Key: backupList.Key, Indexes: picked.join(','), Why: why, Confirm: typed }).then(function (s) {
+                        showStatus(status, s);
+                        list.innerHTML = '';
+                        getJson('AudioRemover/Page').then(function (p) { var c = el('srBackupCount'); if (c && p.BackupCount) c.textContent = p.BackupCount; });
+                    }, function (err) {
+                        errorText(err).then(function (t) { showStatus(status, { Caption: 'Restore', Text: 'Delete failed: ' + t, State: 'Failed' }); });
+                        deleteBtn.disabled = false;
+                    });
+                }
+
+                // More than 10 rows: the table scrolls in a box 10 rows high, so the buttons stay in reach.
+                var scroller = h('div', { class: 'sr-scroll' }, [table]);
+                list.appendChild(h('div', { class: 'sr-card' }, [scroller, h('div', { class: 'sr-buttons' }, [restoreBtn, deleteBtn,
                     h('button', { type: 'button', class: 'sr-btn', text: 'Cancel', onclick: function () { list.innerHTML = ''; showStatus(status, null); } })])]));
+                if (r.Items.length > 10) {
+                    var tenth = table.rows[10];   // rows[0] is the header
+                    scroller.style.maxHeight = (tenth.offsetTop + tenth.offsetHeight + 2) + 'px';
+                    scroller.style.overflowY = 'auto';
+                }
             }, function (err) {
                 errorText(err).then(function (t) { showStatus(status, { Caption: 'Restore', Text: 'Couldn\'t list the backups: ' + t, State: 'Failed' }); });
             });

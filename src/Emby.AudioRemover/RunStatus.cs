@@ -47,8 +47,9 @@ namespace Emby.AudioRemover
                 ? $"{lastRun.WouldChange} would change"
                 : $"{lastRun.Changed} changed";
             var text = $"Last run {When(lastRun.FinishedUtc)}{(lastRun.DryRun ? " (test mode)" : "")}: {counts}, " +
-                       $"{lastRun.NothingToDo + lastRun.AlreadyDone} already fine, {lastRun.Failed} failed. Log: {lastRun.LogFile}";
-            return new StatusItem(Caption, text, lastRun.Failed > 0 ? ItemStatus.Warning : ItemStatus.Succeeded);
+                       $"{lastRun.NothingToDo + lastRun.AlreadyDone} already fine, {lastRun.Failed} failed" +
+                       (lastRun.NoSpace > 0 ? $", {lastRun.NoSpace} left unchanged: not enough free disk space" : "") + $". Log: {lastRun.LogFile}";
+            return new StatusItem(Caption, text, lastRun.Failed > 0 || lastRun.NoSpace > 0 ? ItemStatus.Warning : ItemStatus.Succeeded);
         }
 
         private static string When(DateTime utc) => utc.ToLocalTime().ToString("d MMM HH:mm");

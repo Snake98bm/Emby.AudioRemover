@@ -5,7 +5,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Emby.AudioRemover</RootNamespace>
     <AssemblyName>Emby.AudioRemover</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
     <Authors>Snake98bm</Authors>
     <Description>Emby plugin that removes foreign-language audio tracks from video files.</Description>
     <!-- Override on the command line to check against another Emby release: -p:EmbySdkVersion=4.10.0.24-beta2 -->
@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="thumb.png" LogicalName="Emby.AudioRemover.thumb.png" />
+    <EmbeddedResource Include="Resources/english-words.txt.gz" LogicalName="Emby.AudioRemover.english-words.txt.gz" />
     <EmbeddedResource Include="Configuration/settings.html" LogicalName="Emby.AudioRemover.Configuration.settings.html" />
     <EmbeddedResource Include="Configuration/settings.js" LogicalName="Emby.AudioRemover.Configuration.settings.js" />
   </ItemGroup>

@@ -26,6 +26,21 @@ namespace Emby.AudioRemover.Core
         public string OriginalPath { get; set; }
         public string BackupPath { get; set; }
         public DateTime CreatedUtc { get; set; }
+
+        /// <summary>What AudioRemover changed (see BackupNotes), shown in the restore list. Null for backups made before 1.0.1.</summary>
+        public List<string> Changes { get; set; }
+
+        /// <summary>
+        /// Size and date of the file AudioRemover put in the original's place (the latest rewrite). Tells a later run that
+        /// the file is still that one, and not a new copy someone put there. Null for backups made before 1.0.8.
+        /// </summary>
+        public FileStamp Result { get; set; }
+
+        /// <summary>
+        /// The backup of an earlier file with this name: the file was replaced by a new copy since. Kept and listed, but
+        /// never taken for the new file's original, and only restored when it is ticked on its own.
+        /// </summary>
+        public bool Superseded { get; set; }
     }
 
     public class RunSummary
@@ -37,6 +52,9 @@ namespace Emby.AudioRemover.Core
         public int NothingToDo { get; set; }
         public int AlreadyDone { get; set; }
         public int Failed { get; set; }
+
+        /// <summary>Videos left unchanged because the disk didn't have room to rewrite them.</summary>
+        public int NoSpace { get; set; }
         public string LogFile { get; set; }
 
         /// <summary>Set when the run stopped before checking any videos, e.g. no libraries selected.</summary>
@@ -94,7 +112,7 @@ namespace Emby.AudioRemover.Core
                 Processed = new Dictionary<string, FileStamp>(Processed, StringComparer.OrdinalIgnoreCase),
                 Restored = new List<string>(Restored),
                 // Copies: a test run may point them at moved videos, and that mustn't reach the real list.
-                Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc }).ToList()
+                Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc, Changes = b.Changes, Result = b.Result, Superseded = b.Superseded }).ToList()
             };
             if (recheckEverything) copy.ForgetEverything();
             copy.ApplySettingsSignature(signature);

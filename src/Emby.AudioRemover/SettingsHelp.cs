@@ -35,7 +35,9 @@ namespace Emby.AudioRemover
                 "original file. With this on, AudioRemover leaves a video alone until SubRemover has checked it (or its hash-matched " +
                 "subtitles were looked up), so SubRemover's 'Download hash-matched subtitles before changing a video' goes first. A new " +
                 "video that has to wait is tried again every 10 minutes for a day; after that the next full run gets to it. Without " +
-                "this, AudioRemover does that look-up itself when it gets to a video first. Test mode only logs which videos would wait. " +
+                "this, AudioRemover does that look-up itself when it gets to a video first, the same way SubRemover does: a match " +
+                "named for another title is skipped, and a download whose text isn't really that language (or is machine-translated) " +
+                "is deleted and the next match tried. Test mode only logs which videos would wait. " +
                 "No effect when SubRemover isn't installed."),
             (SettingsTabId.Run, "Process new videos as they're added",
                 "When Emby adds a video (real-time monitoring or a library scan), AudioRemover checks it with these same settings, " +
@@ -216,7 +218,11 @@ namespace Emby.AudioRemover
             (SettingsTabId.Backups, "Backup folder",
                 "Where originals are copied when 'Backup of the original file' is Backup folder."),
             (SettingsTabId.Backups, "Delete backups older than (days)",
-                "Backups older than this are deleted at the start of a run. 0 keeps them forever."),
+                "Backups older than this are deleted at the start and at the end of each run and drop off 'Restore originals from " +
+                "backups'. A backup that can't be deleted or reached stays on the list and is tried again. 0 keeps them forever. " +
+                "'Clean up old backup files' does this now and also finds backup files in the libraries that are on no list " +
+                "(left behind by versions before 1.0.2); it counts first and deletes only after you confirm. A left-behind " +
+                "backup whose video is missing is never deleted: it may be the only copy."),
             (SettingsTabId.Backups, "Restore originals from backups",
                 "Lists every video that has a backup, newest first, with nothing selected. Select the ones to restore, then click 'Yes, " +
                 "restore...': each one is replaced by its original, undoing what AudioRemover changed. " +

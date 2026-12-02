@@ -98,6 +98,8 @@ namespace Emby.AudioRemover
     [Authenticated(Roles = "Admin")]
     public class GetBackups : IReturn<BackupListDto>
     {
+        /// <summary>Why the backup was made (a BackupReasons value), or "any" (default).</summary>
+        public string Why { get; set; }
     }
 
     [Route("/AudioRemover/Restore", "POST", Summary = "Restores the selected videos from their backups", IsHidden = true)]
@@ -109,6 +111,40 @@ namespace Emby.AudioRemover
 
         /// <summary>The selected rows, e.g. "0,3,5".</summary>
         public string Indexes { get; set; }
+
+        /// <summary>The "Why" the list was made with, as passed to GetBackups.</summary>
+        public string Why { get; set; }
+    }
+
+    [Route("/AudioRemover/DeleteBackups", "POST", Summary = "Deletes the selected backups for good", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class DeleteBackups : IReturn<StatusDto>
+    {
+        /// <summary>The list the selection was made on, as GetBackups returned it.</summary>
+        public string Key { get; set; }
+        public string Indexes { get; set; }
+        public string Why { get; set; }
+
+        /// <summary>What was typed to confirm: must be "delete" (any capitals).</summary>
+        public string Confirm { get; set; }
+    }
+
+    [Route("/AudioRemover/CleanBackups", "POST", Summary = "Counts, or deletes, old and left-behind backup files", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class CleanBackups : IReturn<CleanBackupsDto>
+    {
+        /// <summary>Empty: only count. Else the Key of the count that was shown, to delete exactly that.</summary>
+        public string Key { get; set; }
+
+        /// <summary>With Key: must be "delete" (any capitals).</summary>
+        public string Confirm { get; set; }
+    }
+
+    public class CleanBackupsDto
+    {
+        public StatusDto Status { get; set; }
+        public string Key { get; set; }
+        public bool CanDelete { get; set; }
     }
 
     [Route("/AudioRemover/LogView", "GET", Summary = "One run log, for the Logs tab", IsHidden = true)]
@@ -177,6 +213,9 @@ namespace Emby.AudioRemover
         public string Key { get; set; }
         public int Total { get; set; }
         public List<BackupRowDto> Items { get; set; }
+
+        /// <summary>The reasons to filter by, with how many backups have each.</summary>
+        public List<ReasonDto> Reasons { get; set; }
     }
 
     public class BackupRowDto
@@ -185,6 +224,19 @@ namespace Emby.AudioRemover
         public string Folder { get; set; }
         public string Made { get; set; }
         public bool Missing { get; set; }
+
+        /// <summary>What AudioRemover changed, one or two lines.</summary>
+        public List<string> Changes { get; set; }
+
+        /// <summary>Shown instead when nothing was recorded (older backups).</summary>
+        public string ChangesNote { get; set; }
+    }
+
+    public class ReasonDto
+    {
+        public string Value { get; set; }
+        public string Label { get; set; }
+        public int Count { get; set; }
     }
 
     public class LogViewDto
@@ -330,18 +382,21 @@ namespace Emby.AudioRemover
 
         public object Get(GetBackups request)
         {
-            var (refusal, backups) = Plugin.RestorePlan();
+            var (refusal, backups, all) = Plugin.RestorePlan(request.Why);
             return new BackupListDto
             {
                 Refusal = refusal,
                 Key = RestoreKey(backups),
                 Total = backups.Count,
+                Reasons = BackupReasons.Counts(all).Select(r => new ReasonDto { Value = r.Value, Label = r.Label, Count = r.Count }).ToList(),
                 Items = backups.Take(Plugin.RestoreListLimit).Select(b => new BackupRowDto
                 {
                     File = Path.GetFileName(b.OriginalPath),
                     Folder = Path.GetDirectoryName(b.OriginalPath),
                     Made = b.CreatedUtc.ToLocalTime().ToString("d MMM HH:mm", CultureInfo.InvariantCulture),
-                    Missing = !File.Exists(b.BackupPath)
+                    Missing = !File.Exists(b.BackupPath),
+                    Changes = b.Changes ?? new List<string>(),
+                    ChangesNote = b.Changes == null ? "Changes weren't recorded (backup made before 1.0.1)" : null
                 }).ToList()
             };
         }
@@ -350,7 +405,7 @@ namespace Emby.AudioRemover
         public object Post(StartRestore request)
         {
             var plugin = Plugin;
-            var (refusal, backups) = plugin.RestorePlan();
+            var (refusal, backups, _) = plugin.RestorePlan(request.Why);
             if (refusal != null) return Warning(refusal);
             if (string.IsNullOrEmpty(request.Key) || request.Key != RestoreKey(backups))
                 return Warning("Nothing restored: the list of backups changed. Click 'Restore originals from backups…' to see it again.");
@@ -358,6 +413,30 @@ namespace Emby.AudioRemover
             var chosen = Plugin.SelectedBackups(backups, ParseIndexes(request.Indexes));
             if (chosen.Count == 0) return Warning("Nothing restored: no video was selected.");
             return StatusDto.From(plugin.StartRestore(chosen));
+        }
+
+        // Deletes only from the list the person looked at, and only after they typed the word.
+        public object Post(DeleteBackups request)
+        {
+            if (!Plugin.IsDeleteConfirmed(request.Confirm)) return Warning("Nothing deleted: type Delete to confirm.");
+            var plugin = Plugin;
+            var (refusal, backups, _) = plugin.RestorePlan(request.Why);
+            if (refusal != null) return Warning(refusal.Replace("Nothing restored", "Nothing deleted"));
+            if (string.IsNullOrEmpty(request.Key) || request.Key != RestoreKey(backups))
+                return Warning("Nothing deleted: the list of backups changed. Click 'Restore originals from backups…' to see it again.");
+            var chosen = Plugin.SelectedBackups(backups, ParseIndexes(request.Indexes));
+            if (chosen.Count == 0) return Warning("Nothing deleted: no backup was selected.");
+            return StatusDto.From(plugin.DeleteBackups(chosen));
+        }
+
+        // Counting changes nothing. Deleting needs the key of the count that was shown, and the typed word.
+        public object Post(CleanBackups request)
+        {
+            var delete = !string.IsNullOrEmpty(request.Key);
+            if (delete && !Plugin.IsDeleteConfirmed(request.Confirm))
+                return new CleanBackupsDto { Status = Warning("Nothing deleted: type Delete to confirm.") };
+            var (status, key, canDelete) = Plugin.CleanUpBackups(delete ? request.Key : null);
+            return new CleanBackupsDto { Status = StatusDto.From(status), Key = key, CanDelete = canDelete };
         }
 
         public object Get(GetLogView request)
