@@ -59,6 +59,9 @@ namespace Emby.AudioRemover
                 "After installing an update, restarts Emby once nobody is watching, no scheduled task is running and no Live TV recording is in progress. It waits up to " +
                 "4 hours, otherwise the update waits for the next restart. Emby is restarted only once for each release. Some " +
                 "setups (some Linux services and Docker) can't restart Emby from inside; restart it yourself there."),
+            (SettingsTabId.Run, "Keep run logs for (days)",
+                "Each run writes its own log in Emby's log folder (the Logs tab shows them). When a run starts, logs older than " +
+                "this are deleted. The newest 30 are always kept, however old, and never more than 2000, however young."),
             (SettingsTabId.Run, "Show in the server sidebar menu",
                 "Lists AudioRemover under Advanced in the server sidebar. It's always under Plugins too. Reload the page (or restart Emby) " +
                 "after changing this."),
@@ -247,7 +250,7 @@ namespace Emby.AudioRemover
                 "still be restored. A backup next to the video has to have moved with it. A renamed file counts as a new video."),
             (SettingsTabId.Logs, "Logs",
                 "Shows the last run. Pick an older run to see its log. The links under it open the whole log in a new window or " +
-                "download it. The newest 30 are kept."),
+                "download it. Logs are kept for the days set in 'Keep run logs for (days)' (30); the newest 30 are always kept."),
         };
 
         /// <summary>The help entries for one tab, in tab order.</summary>

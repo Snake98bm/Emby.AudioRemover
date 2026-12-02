@@ -71,7 +71,7 @@ A name with nothing to clean is never touched, and the run log lists every name 
 5. Click **Run now**. The status on the **Run** tab shows progress, and its log appears on the **Logs** tab.
 6. When the log looks right, turn Test mode off, set **Max videos to change per run** to a few, and run it again. Check those files in Emby before letting it do the rest.
 
-The task is also under **Settings → Scheduled Tasks → AudioRemover**, where you can give it a schedule. Each run writes its own `audioremover-….txt` log in Emby's log folder; the newest 30 are kept.
+The task is also under **Settings → Scheduled Tasks → AudioRemover**, where you can give it a schedule. Each run writes its own `audioremover-….txt` log in Emby's log folder; logs are kept for 30 days (setting **Keep run logs for (days)**), and the newest 30 are always kept.
 
 ## Build it yourself
 

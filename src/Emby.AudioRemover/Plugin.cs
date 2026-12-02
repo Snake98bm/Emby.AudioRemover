@@ -46,6 +46,7 @@ namespace Emby.AudioRemover
             Whisper = new WhisperInstall(Path.Combine(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "AudioRemover-whisper"));
             SuggestionStore = new SuggestionStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             Instance = this;
+            RunLog.KeepDays = () => Options.KeepLogDays;
         }
 
         public static Plugin Instance { get; private set; }

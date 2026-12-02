@@ -89,17 +89,41 @@ public sealed class SettingsAndLogTests : IDisposable
     }
 
     [Fact]
-    public void Only_the_newest_run_logs_are_kept()
+    public void Run_logs_are_kept_by_days_with_the_newest_30_always_kept()
     {
-        for (var i = 0; i < 40; i++) File.WriteAllText(Path.Combine(_dir, $"audioremover-20260101-0000{i:00}.txt"), "old");
+        var now = DateTime.UtcNow;
+        // 40 logs from 40 to 79 days ago, and 10 from today.
+        for (var i = 0; i < 40; i++)
+        {
+            var f = Path.Combine(_dir, $"audioremover-20260101-0000{i:00}.txt");
+            File.WriteAllText(f, "old");
+            File.SetLastWriteTimeUtc(f, now.AddDays(-79 + i));
+        }
+        for (var i = 0; i < 10; i++) File.WriteAllText(Path.Combine(_dir, $"audioremover-20261202-0000{i:00}.txt"), "new");
         File.WriteAllText(Path.Combine(_dir, "embyserver.txt"), "not ours");
 
-        using (new RunLog(_dir, "audioremover", new NullLogger())) { }
+        RunLog.DeleteOldFiles(_dir, "audioremover", 30, 30, 2000, now);
+        // The 10 new ones and the 20 newest old ones make 30.
+        Assert.Equal(30, Directory.GetFiles(_dir, "audioremover-*.txt").Length);
 
-        var ours = Directory.GetFiles(_dir, "audioremover-*.txt");
-        Assert.Equal(RunLog.KeepFiles, ours.Length);
-        Assert.DoesNotContain(ours, f => f.EndsWith("audioremover-20260101-000000.txt"));
+        RunLog.DeleteOldFiles(_dir, "audioremover", 5, 30, 2000, now);
+        // Only the young ones are left once fewer are always kept.
+        Assert.Equal(10, Directory.GetFiles(_dir, "audioremover-*.txt").Length);
         Assert.True(File.Exists(Path.Combine(_dir, "embyserver.txt")));
+    }
+
+    [Fact]
+    public void A_busy_day_keeps_every_log_of_that_day_up_to_the_most_allowed()
+    {
+        for (var i = 0; i < 60; i++) File.WriteAllText(Path.Combine(_dir, $"audioremover-20261202-1200{i:00}.txt"), "today");
+
+        using (new RunLog(_dir, "audioremover", new NullLogger())) { }
+        Assert.Equal(61, Directory.GetFiles(_dir, "audioremover-*.txt").Length);
+
+        RunLog.DeleteOldFiles(_dir, "audioremover", 30, 30, 50, DateTime.UtcNow);
+        var left = Directory.GetFiles(_dir, "audioremover-*.txt").Select(Path.GetFileName).ToList();
+        Assert.Equal(50, left.Count);
+        Assert.DoesNotContain("audioremover-20261202-120000.txt", left);
     }
 
     [Fact]
