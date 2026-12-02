@@ -59,6 +59,12 @@ namespace Emby.AudioRemover
                 "After installing an update, restarts Emby once nobody is watching, no scheduled task is running and no Live TV recording is in progress. It waits up to " +
                 "4 hours, otherwise the update waits for the next restart. Emby is restarted only once for each release. Some " +
                 "setups (some Linux services and Docker) can't restart Emby from inside; restart it yourself there."),
+            (SettingsTabId.Run, "Update to beta versions",
+                "Beta versions carry the newest changes before they are a normal release. On GitHub they are marked Pre-release, " +
+                "and their version has -beta (1.1.0-beta.1); a running beta says (beta) after its version at the top of this page. " +
+                "Off (the default): the daily check and Install now only look at normal releases, so a beta is never installed. " +
+                "On: the newest version is installed, beta or not; when the normal release of that version comes out, it replaces " +
+                "the beta. Turning it off doesn't go back to an older version: the beta stays until a newer normal release."),
             (SettingsTabId.Run, "Keep run logs for (days)",
                 "Each run writes its own log in Emby's log folder (the Logs tab shows them). When a run starts, logs older than " +
                 "this are deleted. The newest 30 are always kept, however old, and never more than 2000, however young."),

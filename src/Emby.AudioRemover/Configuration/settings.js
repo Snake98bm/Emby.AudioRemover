@@ -311,18 +311,49 @@ define([], function () {
                     confirmBtn.disabled = false;
                 };
             }
+            // Like the restore list: every file marked to delete has a tick box, all ticked at first. Only ticked files are deleted.
+            var boxes = [];
+            var all = h('input', { type: 'checkbox', title: 'Select all / none', onchange: function () {
+                boxes.forEach(function (b) { b.checked = all.checked; });
+                updateButton();
+            } });
+            function ticked() { return boxes.filter(function (b) { return b.checked; }); }
+            function updateButton() {
+                var n = ticked().length;
+                confirmBtn.disabled = n === 0;
+                confirmBtn.textContent = n === 0 ? '🗑 Delete selected' : n === 1 ? '🗑 Delete this file' : n === boxes.length ? '🗑 Delete all ' + n + ' files' : '🗑 Delete ' + n + ' files';
+                all.checked = n > 0 && n === boxes.length;
+                all.indeterminate = n > 0 && n < boxes.length;
+            }
             function listFiles(list) {
                 files.textContent = '';
+                boxes = [];
                 if (!list || !list.length) return;
                 var rows = list.map(function (f) {
+                    var box = null;
+                    if (f.Delete) {
+                        box = h('input', { type: 'checkbox', title: 'Delete this file', onchange: updateButton });
+                        box.checked = true;
+                        box.setAttribute('data-path', f.Path);
+                        boxes.push(box);
+                    }
                     return h('tr', { class: f.Delete ? '' : 'sr-muted' }, [
-                        h('td', { text: f.Delete ? '🗑' : '' }), h('td', { class: 'sr-path', text: f.Path }), h('td', { text: f.Size || '' }), h('td', { text: f.Why || '' })
+                        h('td', {}, box ? [box] : []), h('td', { class: 'sr-path', text: f.Path }), h('td', { text: f.Size || '' }), h('td', { text: f.Why || '' })
                     ]);
                 });
-                files.appendChild(h('table', { class: 'sr-table' }, [
-                    h('thead', {}, [h('tr', {}, [h('th', {}), h('th', { text: 'Backup file' }), h('th', { text: 'Size' }), h('th', { text: 'Why' })])]),
+                var table = h('table', { class: 'sr-table' }, [
+                    h('thead', {}, [h('tr', {}, [h('th', {}, boxes.length ? [all] : []), h('th', { text: 'Backup file' }), h('th', { text: 'Size' }), h('th', { text: 'Why' })])]),
                     h('tbody', {}, rows)
-                ]));
+                ]);
+                // More than 10 rows: the table scrolls in a box 10 rows high, so the buttons stay in reach.
+                var scroller = h('div', { class: 'sr-scroll' }, [table]);
+                files.appendChild(scroller);
+                if (rows.length > 10) {
+                    var tenth = rows[9];
+                    scroller.style.maxHeight = (tenth.offsetTop + tenth.offsetHeight + 40) + 'px';
+                    scroller.style.overflowY = 'auto';
+                }
+                updateButton();
             }
             function show(r) {
                 if (!r) return;
@@ -330,8 +361,8 @@ define([], function () {
                 showStatus(status, r.Status);
                 listFiles(r.Files);
                 findBtn.disabled = !!r.Running;
-                confirmBtn.disabled = false;
                 confirmBtn.style.display = r.CanDelete && !r.Running ? '' : 'none';
+                confirmBtn.disabled = r.CanDelete && boxes.length > 0 && ticked().length === 0;
                 if (r.Running) watch();
                 return r;
             }
@@ -359,7 +390,10 @@ define([], function () {
                 postJson('AudioRemover/CleanBackups', {}).then(show, failed('Looking'));
             }
             function deleteThem() {
-                var typed = window.prompt('Delete the backup files marked 🗑 in the list for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
+                var picked = ticked().map(function (b) { return b.getAttribute('data-path'); });
+                if (boxes.length && !picked.length) return;
+                var what = picked.length === 1 ? 'the ticked backup file' : 'the ' + picked.length + ' ticked backup files';
+                var typed = window.prompt('Delete ' + what + ' for good? The videos stay as they are now, but can never be restored from these backups. Type Delete to confirm.', '');
                 if (typed === null) return;
                 if (typed.trim().toLowerCase() !== 'delete') {
                     showStatus(status, { Caption: 'Clean up', Text: 'Nothing deleted: type Delete to confirm.', State: 'Warning' });
@@ -368,14 +402,14 @@ define([], function () {
                 confirmBtn.disabled = true;
                 findBtn.disabled = true;
                 showStatus(status, { Caption: 'Clean up', Text: 'Deleting…', State: 'InProgress' });
-                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed }).then(show, failed('Deleting'));
+                postJson('AudioRemover/CleanBackups', { Key: key, Confirm: typed, Paths: picked.join('\n') }).then(show, failed('Deleting'));
             }
             // A count from before this page was drawn, or a look that is still going.
             getJson('AudioRemover/CleanBackups').then(show, function () { });
             return h('div', {}, [
                 h('div', { class: 'sr-buttons' }, [
                     findBtn, confirmBtn,
-                    h('span', { class: 'sr-muted', text: 'Counts and lists the backups that are past their time, and backup files left behind in the libraries. Nothing is deleted until you confirm.' })
+                    h('span', { class: 'sr-muted', text: 'Counts and lists the backups that are past their time, and backup files left behind in the libraries. Untick any you want to keep; nothing is deleted until you confirm. Backups past their time are still deleted by the next run.' })
                 ]),
                 status,
                 files

@@ -95,6 +95,26 @@ public sealed class BackupCleanupTests : IDisposable
     }
 
     [Fact]
+    public void Only_the_ticked_old_backups_are_deleted()
+    {
+        var ticked = Entry(Write("A/One.mkv"), 30);
+        Write("A/One.mkv.audioremover.bak", "backup");
+        var unticked = Entry(Write("B/Two.mkv"), 30);
+        Write("B/Two.mkv.audioremover.bak", "backup");
+        var state = new AudioRemoverState();
+        state.Backups.AddRange(new[] { ticked, unticked });
+        var options = new PluginOptions { BackupRetentionDays = 7 };
+
+        var result = RemoveAudioTask.CleanOldBackups(options, state, new NullLogger(), DateTime.UtcNow,
+            b => string.Equals(b.BackupPath, ticked.BackupPath, StringComparison.OrdinalIgnoreCase));
+
+        Assert.Equal(1, result.Deleted);
+        Assert.False(File.Exists(ticked.BackupPath));
+        Assert.True(File.Exists(unticked.BackupPath));
+        Assert.Equal(new[] { unticked }, state.Backups);
+    }
+
+    [Fact]
     public void Retention_zero_keeps_everything()
     {
         var state = new AudioRemoverState();
