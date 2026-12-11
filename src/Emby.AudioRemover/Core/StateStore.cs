@@ -43,6 +43,14 @@ namespace Emby.AudioRemover.Core
         public bool Superseded { get; set; }
     }
 
+    /// <summary>A video whose rewrite failed: the file as it was then, and how many runs in a row it failed.</summary>
+    public class FailureRecord
+    {
+        public FileStamp Stamp { get; set; }
+        public int Count { get; set; }
+        public DateTime LastFailureUtc { get; set; }
+    }
+
     public class RunSummary
     {
         public DateTime FinishedUtc { get; set; }
@@ -69,6 +77,28 @@ namespace Emby.AudioRemover.Core
         public List<BackupEntry> Backups { get; set; } = new List<BackupEntry>();
         public string SettingsSignature { get; set; }
 
+        /// <summary>
+        /// Rewrites that failed, by video. After <see cref="MaxFailures"/> failures of the same file it is left alone,
+        /// instead of writing (and throwing away) a full copy every night, until the file changes.
+        /// </summary>
+        public Dictionary<string, FailureRecord> Failures { get; set; } = new Dictionary<string, FailureRecord>(StringComparer.OrdinalIgnoreCase);
+
+        public const int MaxFailures = 2;
+
+        /// <returns>How many times in a row this file has now failed.</returns>
+        public int RecordFailure(string path, FileStamp stamp, DateTime nowUtc)
+        {
+            if (!Failures.TryGetValue(path, out var record) || record.Stamp == null || !record.Stamp.Matches(stamp))
+                record = Failures[path] = new FailureRecord { Stamp = stamp };
+            record.Count++;
+            record.LastFailureUtc = nowUtc;
+            return record.Count;
+        }
+
+        /// <returns>true when this same file has failed <see cref="MaxFailures"/> times or more.</returns>
+        public bool GaveUpOn(string path, FileStamp stamp, out FailureRecord record) =>
+            Failures.TryGetValue(path, out record) && record?.Stamp != null && record.Stamp.Matches(stamp) && record.Count >= MaxFailures;
+
         /// <summary>Videos put back by the restore task. They are left alone until "Re-check every video" is used.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 
@@ -90,6 +120,7 @@ namespace Emby.AudioRemover.Core
             if (SettingsSignature == signature) return false;
             var hadProcessed = Processed.Count > 0;
             Processed.Clear();
+            Failures.Clear();
             SettingsSignature = signature;
             return hadProcessed;
         }
@@ -97,6 +128,7 @@ namespace Emby.AudioRemover.Core
         public void ForgetEverything()
         {
             Processed.Clear();
+            Failures.Clear();
             Restored.Clear();
         }
 
@@ -111,6 +143,7 @@ namespace Emby.AudioRemover.Core
                 SettingsSignature = SettingsSignature,
                 Processed = new Dictionary<string, FileStamp>(Processed, StringComparer.OrdinalIgnoreCase),
                 Restored = new List<string>(Restored),
+                Failures = new Dictionary<string, FailureRecord>(Failures, StringComparer.OrdinalIgnoreCase),
                 // Copies: a test run may point them at moved videos, and that mustn't reach the real list.
                 Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc, Changes = b.Changes, Result = b.Result, Superseded = b.Superseded }).ToList()
             };
@@ -144,6 +177,7 @@ namespace Emby.AudioRemover.Core
                 state.Processed = new Dictionary<string, FileStamp>(state.Processed ?? new Dictionary<string, FileStamp>(), StringComparer.OrdinalIgnoreCase);
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();
+                state.Failures = new Dictionary<string, FailureRecord>(state.Failures ?? new Dictionary<string, FailureRecord>(), StringComparer.OrdinalIgnoreCase);
                 return state;
             }
         }

@@ -150,6 +150,13 @@ namespace Emby.AudioRemover
 
             var stamp = FileStamp.Of(path);
             if (state.Processed.TryGetValue(path, out var done) && done.Matches(stamp)) return Outcome.AlreadyDone;
+            if (state.GaveUpOn(path, stamp, out var failed))
+            {
+                // One pre-built string: paths and reasons may contain braces.
+                _log.Info("AudioRemover: " + path + ": left alone - it failed " + failed.Count + " times (last: " + failed.LastFailureUtc.ToString("yyyy-MM-dd") +
+                          "). It is tried again when the file changes, the settings change or 'Re-check every video' is used.");
+                return Outcome.NothingToDo;
+            }
             if (MustWaitForSubRemover(path, options, state)) return Outcome.NothingToDo;
 
             var before = await Probe(path, ct).ConfigureAwait(false);
@@ -249,7 +256,14 @@ namespace Emby.AudioRemover
             store.Save(state);
             try
             {
-                if (!await RemuxAndSwap(path, stamp, before, plan, options, state, ct).ConfigureAwait(false)) return Outcome.Failed;
+                if (!await RemuxAndSwap(path, stamp, before, plan, options, state, ct).ConfigureAwait(false))
+                {
+                    var count = state.RecordFailure(path, stamp, DateTime.UtcNow);
+                    _log.Info("AudioRemover: " + path + ": failure " + count + " of " + AudioRemoverState.MaxFailures +
+                              (count >= AudioRemoverState.MaxFailures ? "; left alone from now on until the file changes" : "; tried again in the next run"));
+                    return Outcome.Failed;
+                }
+                state.Failures.Remove(path);
                 Totals.Add(plan);
 
                 state.Processed[path] = FileStamp.Of(path);
@@ -486,9 +500,9 @@ namespace Emby.AudioRemover
                 }
 
                 var after = await Probe(temp, ct).ConfigureAwait(false);
-                var problem = RemuxVerifier.Verify(before, after, plan.Remove.Count, beforeBytes, new FileInfo(temp).Length)
+                var problem = RemuxVerifier.Verify(before, after, plan.Remove.Count, beforeBytes, new FileInfo(temp).Length, removed)
                               ?? (plan.NewDefault != null
-                                  ? RemuxVerifier.CheckDefault(after, FfmpegArgs.OutputIndex(plan.NewDefault.index, removed))
+                                  ? RemuxVerifier.CheckDefault(after, RemuxVerifier.AudioPosition(before, plan.NewDefault.index, removed))
                                   : null);
                 if (problem != null)
                 {
