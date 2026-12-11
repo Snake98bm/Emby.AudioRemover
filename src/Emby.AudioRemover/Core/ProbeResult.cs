@@ -38,6 +38,9 @@ namespace Emby.AudioRemover.Core
         public string channel_layout { get; set; }
         public string profile { get; set; }
         public string bit_rate { get; set; }
+
+        /// <summary>ffprobe's stream length in seconds (MP4 and most other containers; MKV gives a DURATION tag instead).</summary>
+        public string duration { get; set; }
         public Dictionary<string, string> tags { get; set; }
         public Dictionary<string, int> disposition { get; set; }
 
@@ -67,6 +70,36 @@ namespace Emby.AudioRemover.Core
         }
 
         public string Language => Languages.Normalize(Tag("language"));
+
+        /// <summary>
+        /// How long this track runs, in seconds: ffprobe's stream duration, or the DURATION tag MKV muxers write
+        /// ("01:59:30.123000000"). Null when neither says.
+        /// </summary>
+        public double? DurationSeconds
+        {
+            get
+            {
+                if (double.TryParse(duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0) return d;
+                var tag = Tag("DURATION");
+                if (tag == null && tags != null)
+                {
+                    tag = tags.FirstOrDefault(kv => kv.Key.StartsWith("DURATION", StringComparison.OrdinalIgnoreCase)).Value;
+                }
+                return ParseClock(tag);
+            }
+        }
+
+        internal static double? ParseClock(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            var parts = text.Trim().Split(':');
+            if (parts.Length != 3) return null;
+            if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var h)) return null;
+            if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var m)) return null;
+            if (!double.TryParse(parts[2], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var sec)) return null;
+            var total = h * 3600 + m * 60 + sec;
+            return total > 0 ? total : (double?)null;
+        }
 
         public string Title => Tag("title") ?? string.Empty;
 

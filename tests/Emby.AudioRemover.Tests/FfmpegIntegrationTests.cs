@@ -170,6 +170,38 @@ public sealed class FfmpegIntegrationTests : IDisposable
         return output;
     }
 
+    // Godzilla: King of the Monsters (Dec 2026): the removed Italian track ran ~10 s past the picture and English audio.
+    [Theory]
+    [InlineData("Long Foreign Track.mkv", "matroska")]
+    [InlineData("Long Foreign Track.mp4", "mp4")]
+    public async Task A_removed_track_that_ran_past_the_picture_passes_verification(string name, string muxer)
+    {
+        RequireFfmpeg();
+        var video = Path.Combine(_dir, name);
+        var make = await _runner.RunFfmpeg(new List<string>
+        {
+            "-hide_banner", "-nostdin", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc=duration=6:size=160x120:rate=10",
+            "-f", "lavfi", "-i", "sine=frequency=400:duration=6",
+            "-f", "lavfi", "-i", "sine=frequency=600:duration=14",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-c:a", "aac",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=ita", "-disposition:a:0", "default", video
+        }, TestContext.Current.CancellationToken);
+        Assert.True(make.Success, make.StdErr);
+
+        var before = await Probe(video);
+        Assert.True(before.DurationSeconds > 13);
+        var temp = video + ".audioremover-tmp";
+        var removed = new List<int> { 2 };
+        var remux = await _runner.RunFfmpeg(FfmpegArgs.Remux(video, temp, muxer, removed), TestContext.Current.CancellationToken);
+        Assert.True(remux.Success, remux.StdErr);
+
+        var after = await Probe(temp);
+        Assert.True(after.DurationSeconds < 7);
+        Assert.Contains("duration", RemuxVerifier.Verify(before, after, 1, new FileInfo(video).Length, new FileInfo(temp).Length));
+        Assert.Null(RemuxVerifier.Verify(before, after, 1, new FileInfo(video).Length, new FileInfo(temp).Length, removed));
+    }
+
     [Theory]
     [InlineData("Sample Movie (2020).mkv", "matroska")]
     [InlineData("Sample Movie (2020).mp4", "mp4")]
@@ -191,8 +223,8 @@ public sealed class FfmpegIntegrationTests : IDisposable
         Assert.True(remux.Success, remux.StdErr);
 
         var after = await Probe(temp);
-        Assert.Null(RemuxVerifier.Verify(before, after, plan.Remove.Count, new FileInfo(video).Length, new FileInfo(temp).Length));
-        Assert.Null(RemuxVerifier.CheckDefault(after, FfmpegArgs.OutputIndex(plan.NewDefault.index, removed)));
+        Assert.Null(RemuxVerifier.Verify(before, after, plan.Remove.Count, new FileInfo(video).Length, new FileInfo(temp).Length, removed));
+        Assert.Null(RemuxVerifier.CheckDefault(after, RemuxVerifier.AudioPosition(before, plan.NewDefault.index, removed)));
 
         var audio = after.streams.Where(s => s.IsAudio).ToList();
         Assert.Equal(new[] { "eng", "und" }, audio.Select(s => s.Language));
