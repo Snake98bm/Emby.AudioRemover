@@ -52,6 +52,14 @@ namespace Emby.AudioRemover.Core
 
         /// <summary>Why the last try failed (ffmpeg's error or the check that rejected the new file), so it outlives the run log.</summary>
         public string LastError { get; set; }
+
+        /// <summary>
+        /// Which checks the failures were counted with. Failures from older versions (0) don't stop a video: 1.1.0 fixed
+        /// the length check that wrongly failed Godzilla: King of the Monsters, so such videos get tried again.
+        /// </summary>
+        public int Checks { get; set; }
+
+        public const int CurrentChecks = 1;
     }
 
     public class RunSummary
@@ -91,8 +99,9 @@ namespace Emby.AudioRemover.Core
         /// <returns>How many times in a row this file has now failed.</returns>
         public int RecordFailure(string path, FileStamp stamp, DateTime nowUtc, string error = null)
         {
-            if (!Failures.TryGetValue(path, out var record) || record.Stamp == null || !record.Stamp.Matches(stamp))
-                record = Failures[path] = new FailureRecord { Stamp = stamp };
+            if (!Failures.TryGetValue(path, out var record) || record.Stamp == null || !record.Stamp.Matches(stamp)
+                || record.Checks < FailureRecord.CurrentChecks)
+                record = Failures[path] = new FailureRecord { Stamp = stamp, Checks = FailureRecord.CurrentChecks };
             record.Count++;
             record.LastFailureUtc = nowUtc;
             record.LastError = Shorten(error);
@@ -104,7 +113,8 @@ namespace Emby.AudioRemover.Core
 
         /// <returns>true when this same file has failed <see cref="MaxFailures"/> times or more.</returns>
         public bool GaveUpOn(string path, FileStamp stamp, out FailureRecord record) =>
-            Failures.TryGetValue(path, out record) && record?.Stamp != null && record.Stamp.Matches(stamp) && record.Count >= MaxFailures;
+            Failures.TryGetValue(path, out record) && record?.Stamp != null && record.Stamp.Matches(stamp) && record.Count >= MaxFailures
+            && record.Checks >= FailureRecord.CurrentChecks;
 
         /// <summary>Videos put back by the restore task. They are left alone until "Re-check every video" is used.</summary>
         public List<string> Restored { get; set; } = new List<string>();

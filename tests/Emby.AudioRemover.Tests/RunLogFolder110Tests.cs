@@ -123,3 +123,90 @@ public class RunLogFolder110Tests : IDisposable
         Assert.Null(record.LastError);
     }
 }
+
+// Godzilla: King of the Monsters (Dec 2026), measured on Brad's server: removing the Italian track that runs ~10 s past
+// the rest shortened the file from 7912.970 s to 7903.104 s, which is right; but ffprobe gives the MKV's PGS subtitle the
+// whole file's length as "duration", so the kept tracks seemed to run 7912.97 s and the good copy was rejected.
+public class GodzillaLength110Tests
+{
+    private static ProbeStream S(int index, string type, string codec, string lang, string tagDuration, string duration = null, string title = null)
+    {
+        var tags = new Dictionary<string, string> { ["DURATION"] = tagDuration };
+        if (lang != null) tags["language"] = lang;
+        if (title != null) tags["title"] = title;
+        return new ProbeStream { index = index, codec_type = type, codec_name = codec, duration = duration, tags = tags, disposition = new Dictionary<string, int>() };
+    }
+
+    private static ProbeResult Before() => new ProbeResult
+    {
+        format = new ProbeFormat { duration = "7912.970000" },
+        streams =
+        {
+            S(0, "video", "hevc", null, "02:11:43.103000000"),
+            S(1, "audio", "ac3", "eng", "02:11:43.104000000"),
+            S(2, "subtitle", "hdmv_pgs_subtitle", "eng", "02:11:31.308000000", "7912.970000", "SDH"),
+            S(3, "audio", "ac3", "ita", "02:11:52.970000000"),
+        }
+    };
+
+    private static ProbeResult After() => new ProbeResult
+    {
+        format = new ProbeFormat { duration = "7903.104000" },
+        streams =
+        {
+            S(0, "video", "hevc", null, "02:11:43.103000000"),
+            S(1, "audio", "ac3", "eng", "02:11:43.104000000"),
+            S(2, "subtitle", "hdmv_pgs_subtitle", "eng", "02:11:31.308000000", "7903.104000", "SDH"),
+        }
+    };
+
+    [Fact]
+    public void The_real_Godzilla_remux_is_accepted()
+    {
+        Assert.Equal(7903.104, RemuxVerifier.KeptLength(Before(), new[] { 3 })!.Value, 2);
+        Assert.Null(RemuxVerifier.Verify(Before(), After(), 1, 16391756348, 15946898800, new[] { 3 }));
+    }
+
+    [Fact]
+    public void A_Godzilla_copy_cut_short_is_still_rejected()
+    {
+        var after = After();
+        after.format.duration = "7800.0";
+        Assert.Contains("duration", RemuxVerifier.Verify(Before(), after, 1, 16391756348, 15446898800, new[] { 3 }));
+    }
+
+    [Fact]
+    public void A_subtitle_with_only_ffprobes_duration_does_not_set_the_kept_length()
+    {
+        var before = Before();
+        before.streams[2].tags.Remove("DURATION");
+        Assert.Equal(7903.104, RemuxVerifier.KeptLength(before, new[] { 3 })!.Value, 2);
+    }
+
+    [Fact]
+    public void A_failure_counted_before_110_no_longer_stops_the_video()
+    {
+        var stamp = new FileStamp { Size = 16391756348, LastWriteTicksUtc = 639319981515424671 };
+        var state = new AudioRemoverState();
+        const string path = @"\\192.168.10.18\Emby\Movies\Godzilla - King Of The Monsters (2019)\Godzilla - King Of The Monsters (2019).mkv";
+        state.Failures[path] = new FailureRecord { Stamp = stamp, Count = 2, LastFailureUtc = new DateTime(2026, 12, 15, 11, 9, 0, DateTimeKind.Utc) };
+
+        Assert.False(state.GaveUpOn(path, stamp, out _));
+        Assert.Equal(1, state.RecordFailure(path, stamp, DateTime.UtcNow, "x"));
+        Assert.Equal(2, state.RecordFailure(path, stamp, DateTime.UtcNow, "x"));
+        Assert.True(state.GaveUpOn(path, stamp, out _));
+    }
+
+    [Fact]
+    public void An_audio_description_track_named_only_by_its_title_says_so_in_the_notes_and_log()
+    {
+        var keep = S(1, "audio", "ac3", "eng", "00:48:50.835");
+        var ad = S(2, "audio", "mp2", "eng", "00:48:50.835", title: "Audio Description");
+        var plan = new AudioPlan();
+        plan.Keep.Add(keep);
+        plan.Remove.Add(ad);
+
+        Assert.Equal("Removed 1 audio track: English audio description", BackupNotes.Describe(plan)[0]);
+        Assert.Contains("audio-description \"Audio Description\"", ad.Describe());
+    }
+}

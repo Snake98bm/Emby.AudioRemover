@@ -80,6 +80,19 @@ namespace Emby.AudioRemover.Core
             get
             {
                 if (double.TryParse(duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0) return d;
+                return TagDurationSeconds;
+            }
+        }
+
+        /// <summary>
+        /// The DURATION tag MKV muxers write, in seconds; null without one. For MKV subtitles this is the only length to
+        /// trust: ffprobe gives a PGS track the whole file's length as its duration (Godzilla: King of the Monsters,
+        /// Dec 2026: 7912.97 s from the file, 7891.3 s by its tag).
+        /// </summary>
+        public double? TagDurationSeconds
+        {
+            get
+            {
                 var tag = Tag("DURATION");
                 if (tag == null && tags != null)
                 {
@@ -137,8 +150,8 @@ namespace Emby.AudioRemover.Core
 
         public string Describe() =>
             $"#{index} {Language} {codec_name}{(Channels.Length > 0 ? " " + Channels : "")}{(IsDefault ? " default" : "")}" +
-            $"{(Disposition("comment") && Title.IndexOf("comment", StringComparison.OrdinalIgnoreCase) < 0 ? " commentary" : "")}" +
-            $"{(Disposition("visual_impaired") ? " audio-description" : "")}" +
+            $"{(IsCommentary && Title.IndexOf("comment", StringComparison.OrdinalIgnoreCase) < 0 ? " commentary" : "")}" +
+            $"{(IsAudioDescription ? " audio-description" : "")}" +
             $"{(Title.Length > 0 ? " \"" + Title + "\"" : "")}" +
             $"{(Heard != null ? " (" + Heard.Describe() + ")" : "")}";
     }
