@@ -64,8 +64,11 @@ namespace Emby.AudioRemover.Core
             var kept = before.streams.Where(s => !removedIndexes.Contains(s.index)).ToList();
             var media = kept.Where(s => s.IsAudio || IsType(s, "video")).ToList();
             if (!media.Any(s => IsType(s, "video")) || media.Any(s => !s.DurationSeconds.HasValue)) return null;
-            return kept.Where(s => s.IsAudio || IsType(s, "video") || IsType(s, "subtitle"))
-                       .Select(s => s.DurationSeconds).Where(d => d.HasValue).Max();
+            // A subtitle counts only by its own DURATION tag: ffprobe's duration for an MKV subtitle is the whole file's
+            // length, removed tracks included, which made every such video fail (Godzilla, Dec 2026).
+            return media.Select(s => s.DurationSeconds)
+                        .Concat(kept.Where(s => IsType(s, "subtitle")).Select(s => s.TagDurationSeconds))
+                        .Where(d => d.HasValue).Max();
         }
 
         private static bool IsType(ProbeStream s, string type) => string.Equals(s.codec_type, type, StringComparison.OrdinalIgnoreCase);

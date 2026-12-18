@@ -9,11 +9,107 @@ using MediaBrowser.Model.Logging;
 namespace Emby.AudioRemover
 {
     /// <summary>
-    /// Writes one run's full detail to its own file in Emby's log folder. Errors also go to the main Emby log,
-    /// everything else stays in the run file.
+    /// Writes one run's full detail to its own file in the plugin's own log folder (<see cref="FolderName"/>). Errors also
+    /// go to the main Emby log, everything else stays in the run file.
     /// </summary>
     public sealed class RunLog : ILogger, IDisposable
     {
+        /// <summary>
+        /// The run logs' folder, inside Emby's plugin configurations folder. Up to 1.0.6 they were written to Emby's own log
+        /// folder, whose clean-up ("Delete log files older than", 3 days by default) deleted them long before the plugin's
+        /// own "Keep run logs for (days)" was reached.
+        /// </summary>
+        public const string FolderName = "AudioRemover-logs";
+
+        /// <summary>The list of every video AudioRemover changed, with the tracks it removed; never trimmed by date.</summary>
+        public const string ChangesFileName = "changes-history.txt";
+
+        /// <summary>The changes list is cut to its newer half when it grows past this.</summary>
+        public const long ChangesMaxBytes = 20L * 1024 * 1024;
+
+        private static readonly object ChangesLock = new object();
+
+        public static string FolderIn(string pluginConfigurationsPath) => Path.Combine(pluginConfigurationsPath, FolderName);
+
+        /// <summary>
+        /// Moves the run logs left in Emby's log folder by earlier versions into <paramref name="toDirectory"/>.
+        /// A file that is in use or already there stays where it is.
+        /// </summary>
+        /// <returns>How many were moved.</returns>
+        public static int MoveOldLogs(string fromDirectory, string toDirectory)
+        {
+            if (string.IsNullOrEmpty(fromDirectory) || !Directory.Exists(fromDirectory)) return 0;
+            if (string.Equals(Path.GetFullPath(fromDirectory).TrimEnd('\\', '/'), Path.GetFullPath(toDirectory).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return 0;
+            var moved = 0;
+            FileInfo[] files;
+            try { files = new DirectoryInfo(fromDirectory).GetFiles("audioremover-*.txt"); }
+            catch (Exception) { return 0; }
+            foreach (var file in files)
+            {
+                try
+                {
+                    Directory.CreateDirectory(toDirectory);
+                    var target = Path.Combine(toDirectory, file.Name);
+                    if (File.Exists(target)) continue;
+                    file.MoveTo(target);
+                    moved++;
+                }
+                catch (Exception) { }
+            }
+            return moved;
+        }
+
+        /// <summary>
+        /// Adds a video's change to the changes list (<see cref="ChangesFileName"/>), which outlives the run logs: it says
+        /// which tracks were removed from which file, so a removal can still be checked weeks later.
+        /// </summary>
+        public static void AppendChange(string directory, string text, DateTime now)
+        {
+            try
+            {
+                lock (ChangesLock)
+                {
+                    Directory.CreateDirectory(directory);
+                    var path = Path.Combine(directory, ChangesFileName);
+                    File.AppendAllText(path, $"{now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}", new UTF8Encoding(false));
+                    TrimChanges(path, ChangesMaxBytes);
+                }
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>Keeps the newer half (whole entries) of a changes list that has grown past <paramref name="maxBytes"/>.</summary>
+        internal static void TrimChanges(string path, long maxBytes)
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= maxBytes) return;
+            var lines = File.ReadAllLines(path, Encoding.UTF8);
+            var start = lines.Length / 2;
+            // An entry starts with its date; the lines after it (keep:, remove:) belong to it.
+            while (start < lines.Length && !StartsWithDate(lines[start])) start++;
+            File.WriteAllLines(path, lines.Skip(start), new UTF8Encoding(false));
+        }
+
+        private static bool StartsWithDate(string line) =>
+            line.Length >= 19 && DateTime.TryParseExact(line.Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
+        public static bool HasChanges(string directory) => File.Exists(Path.Combine(directory, ChangesFileName));
+
+        /// <summary>The changes list for display; the newest part when it is long.</summary>
+        public static string ReadChanges(string directory, int maxChars = 200_000)
+        {
+            var path = Path.Combine(directory, ChangesFileName);
+            if (!File.Exists(path)) return "No videos changed yet.";
+            string text;
+            lock (ChangesLock)
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    text = reader.ReadToEnd();
+            }
+            return text.Length <= maxChars ? text : "… (older entries cut off)" + Environment.NewLine + text.Substring(text.Length - maxChars);
+        }
+
         /// <summary>The newest this many run logs are always kept, however old.</summary>
         public const int KeepFiles = 30;
 

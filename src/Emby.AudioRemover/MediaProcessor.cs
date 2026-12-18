@@ -154,7 +154,9 @@ namespace Emby.AudioRemover
             {
                 // One pre-built string: paths and reasons may contain braces.
                 _log.Info("AudioRemover: " + path + ": left alone - it failed " + failed.Count + " times (last: " + failed.LastFailureUtc.ToString("yyyy-MM-dd") +
-                          "). It is tried again when the file changes, the settings change or 'Re-check every video' is used.");
+                          ")" +
+                          (string.IsNullOrEmpty(failed.LastError) ? "" : ": " + failed.LastError) +
+                          ". It is tried again when the file changes, the settings change or 'Re-check every video' is used.");
                 return Outcome.NothingToDo;
             }
             if (MustWaitForSubRemover(path, options, state)) return Outcome.NothingToDo;
@@ -256,9 +258,10 @@ namespace Emby.AudioRemover
             store.Save(state);
             try
             {
+                _lastFailure = null;
                 if (!await RemuxAndSwap(path, stamp, before, plan, options, state, ct).ConfigureAwait(false))
                 {
-                    var count = state.RecordFailure(path, stamp, DateTime.UtcNow);
+                    var count = state.RecordFailure(path, stamp, DateTime.UtcNow, _lastFailure);
                     _log.Info("AudioRemover: " + path + ": failure " + count + " of " + AudioRemoverState.MaxFailures +
                               (count >= AudioRemoverState.MaxFailures ? "; left alone from now on until the file changes" : "; tried again in the next run"));
                     return Outcome.Failed;
@@ -494,6 +497,7 @@ namespace Emby.AudioRemover
                 var failure = !result.Success ? $"exit {result.ExitCode}: {result.StdErr}" : OutputChecks.TruncationMessage(result.StdErr);
                 if (failure != null)
                 {
+                    _lastFailure = "ffmpeg failed (" + failure + ")";
                     _log.Error("AudioRemover: ffmpeg failed for {0} ({1}). Original left unchanged.", path, failure);
                     TryDelete(temp);
                     return false;
@@ -506,6 +510,7 @@ namespace Emby.AudioRemover
                                   : null);
                 if (problem != null)
                 {
+                    _lastFailure = "the new file failed verification (" + problem + ")";
                     _log.Error("AudioRemover: new file for {0} failed verification ({1}). Original left unchanged.", path, problem);
                     TryDelete(temp);
                     return false;
@@ -546,15 +551,25 @@ namespace Emby.AudioRemover
                 _log.Info("AudioRemover: the backup {0} belongs to an earlier file of that name; renamed it to {1}", result.OlderBackupFrom, result.OlderBackupTo);
             if (!result.Success)
             {
+                _lastFailure = result.Message;
                 _log.Error("AudioRemover: {0}: {1}", path, result.Message);
                 return false;
             }
 
             if (result.Message != null) _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
             _log.Info("AudioRemover: updated {0}{1}", path, result.BackupPath != null ? " (backup: " + result.BackupPath + ")" : " (no backup kept)");
+            if (ChangesFolder != null)
+                RunLog.AppendChange(ChangesFolder, "changed " + DescribePlan(path, plan, false).Substring("AudioRemover ".Length) +
+                                                   (result.BackupPath != null ? "\n    backup:  " + result.BackupPath : ""), DateTime.Now);
             return true;
         }
 
         private static void TryDelete(string path) => BackupManager.TryDelete(path);
+
+        /// <summary>Why the current video's rewrite failed, for its failure record.</summary>
+        private string _lastFailure;
+
+        /// <summary>Where the list of changed videos is kept (<see cref="RunLog.AppendChange"/>); set by the plugin. Null: not kept.</summary>
+        public static string ChangesFolder { get; set; }
     }
 }

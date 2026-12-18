@@ -256,7 +256,10 @@ namespace Emby.AudioRemover
                 "still be restored. A backup next to the video has to have moved with it. A renamed file counts as a new video."),
             (SettingsTabId.Logs, "Logs",
                 "Shows the last run. Pick an older run to see its log. The links under it open the whole log in a new window or " +
-                "download it. Logs are kept for the days set in 'Keep run logs for (days)' (30); the newest 30 are always kept."),
+                "download it. Logs are kept for the days set in 'Keep run logs for (days)' (30); the newest 30 are always kept. " +
+                "They are in their own folder (plugins\\configurations\\AudioRemover-logs), so Emby's own log clean-up no longer deletes them. " +
+                "'changes-history.txt', last in the list, has every video AudioRemover changed, with the tracks it kept and removed and " +
+                "where the backup is; it is not deleted with the run logs."),
         };
 
         /// <summary>The help entries for one tab, in tab order.</summary>

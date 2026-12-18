@@ -34,8 +34,9 @@ namespace Emby.AudioRemover.Core
         private static string Name(ProbeStream s)
         {
             var name = string.IsNullOrEmpty(s.Language) || s.Language == "und" ? "no language" : Languages.NameOf(s.Language);
-            if (s.Disposition("comment")) name += " commentary";
-            if (s.Disposition("visual_impaired")) name += " audio description";
+            // By flag or by name: Doctor Who's "Audio Description" tracks (Dec 2026) have no flag, and the note said only "English".
+            if (s.IsCommentary) name += " commentary";
+            if (s.IsAudioDescription) name += " audio description";
             return name;
         }
 
