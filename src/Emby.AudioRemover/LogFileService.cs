@@ -32,7 +32,7 @@ namespace Emby.AudioRemover
         public LogFileService(IHttpResultFactory results, IApplicationPaths appPaths)
         {
             _results = results;
-            _logDirectory = appPaths.LogDirectoryPath;
+            _logDirectory = RunLog.FolderIn(appPaths.PluginConfigurationsPath);
         }
 
         public IRequest Request { get; set; }
@@ -43,13 +43,14 @@ namespace Emby.AudioRemover
                 throw new SecurityException("This link has expired. Open AudioRemover's settings page again for a new one.");
 
             // Only AudioRemover's own logs, by exact name: no paths, no other files.
-            if (string.IsNullOrEmpty(request.Name) || !RunLog.ListFiles(_logDirectory).Contains(request.Name))
+            var changes = request.Name == RunLog.ChangesFileName && RunLog.HasChanges(_logDirectory);
+            if (!changes && (string.IsNullOrEmpty(request.Name) || !RunLog.ListFiles(_logDirectory).Contains(request.Name)))
                 throw new FileNotFoundException("No AudioRemover log with that name.");
 
             var headers = new Dictionary<string, string>();
             if (request.Download) headers["Content-Disposition"] = "attachment; filename=\"" + request.Name + "\"";
 
-            var text = RunLog.ReadAll(_logDirectory, request.Name);
+            var text = changes ? RunLog.ReadChanges(_logDirectory, int.MaxValue) : RunLog.ReadAll(_logDirectory, request.Name);
             return _results.GetResult(Request, new MemoryStream(Encoding.UTF8.GetBytes(text)), "text/plain; charset=utf-8", headers);
         }
     }

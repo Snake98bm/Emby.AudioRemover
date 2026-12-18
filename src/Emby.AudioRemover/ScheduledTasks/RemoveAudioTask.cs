@@ -36,7 +36,7 @@ namespace Emby.AudioRemover.ScheduledTasks
             _libraryManager = libraryManager;
             _embyLog = logManager.GetLogger("AudioRemover");
             _log = _embyLog;
-            _logDirectory = appPaths.LogDirectoryPath;
+            _logDirectory = RunLog.FolderIn(appPaths.PluginConfigurationsPath);
             _store = new StateStore(appPaths.PluginConfigurationsPath, json);
             var runner = FfmpegRunner.FromEmby(ffmpegManager);
             var hashes = new OriginalHashStore(appPaths.PluginConfigurationsPath, json);

@@ -525,7 +525,7 @@ define([], function () {
                 h('div', { class: 'sr-field' }, [
                     h('label', { for: 'srLogPick', text: 'Logs' }),
                     select,
-                    h('div', { class: 'sr-help', text: 'Pick an older run to see its log.' })
+                    h('div', { class: 'sr-help', text: 'Pick an older run to see its log. ' + '"changes-history.txt" lists every video AudioRemover changed and the tracks it removed; it is kept when run logs are deleted.' })
                 ]),
                 h('div', { class: 'sr-buttons' }, [
                     h('a', { class: 'sr-btn', id: 'srLogOpen', target: '_blank', rel: 'noopener', text: 'Open in a new window ↗' }),

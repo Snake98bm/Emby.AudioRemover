@@ -309,7 +309,7 @@ namespace Emby.AudioRemover
         public SettingsApi(IJsonSerializer json, IApplicationPaths appPaths)
         {
             _json = json;
-            _logDirectory = appPaths.LogDirectoryPath;
+            _logDirectory = RunLog.FolderIn(appPaths.PluginConfigurationsPath);
         }
 
         private static Plugin Plugin => Plugin.Instance ?? throw new InvalidOperationException("AudioRemover isn't loaded.");
@@ -516,7 +516,7 @@ namespace Emby.AudioRemover
 
             var key = Plugin.LogLinkKey.Current(DateTime.UtcNow);
             string text;
-            try { text = RunLog.ReadForDisplay(_logDirectory, name); }
+            try { text = name == RunLog.ChangesFileName ? RunLog.ReadChanges(_logDirectory) : RunLog.ReadForDisplay(_logDirectory, name); }
             catch (Exception ex) { text = "Couldn't read the run log: " + ex.Message; }
             return new LogViewDto
             {
@@ -529,7 +529,8 @@ namespace Emby.AudioRemover
 
         private List<string> SafeLogList()
         {
-            try { return RunLog.ListFiles(_logDirectory).ToList(); }
+            // The list of changed videos comes last, so the newest run stays the one shown first.
+            try { return RunLog.ListFiles(_logDirectory).Concat(RunLog.HasChanges(_logDirectory) ? new[] { RunLog.ChangesFileName } : new string[0]).ToList(); }
             catch { return new List<string>(); }
         }
 

@@ -49,6 +49,9 @@ namespace Emby.AudioRemover.Core
         public FileStamp Stamp { get; set; }
         public int Count { get; set; }
         public DateTime LastFailureUtc { get; set; }
+
+        /// <summary>Why the last try failed (ffmpeg's error or the check that rejected the new file), so it outlives the run log.</summary>
+        public string LastError { get; set; }
     }
 
     public class RunSummary
@@ -86,14 +89,18 @@ namespace Emby.AudioRemover.Core
         public const int MaxFailures = 2;
 
         /// <returns>How many times in a row this file has now failed.</returns>
-        public int RecordFailure(string path, FileStamp stamp, DateTime nowUtc)
+        public int RecordFailure(string path, FileStamp stamp, DateTime nowUtc, string error = null)
         {
             if (!Failures.TryGetValue(path, out var record) || record.Stamp == null || !record.Stamp.Matches(stamp))
                 record = Failures[path] = new FailureRecord { Stamp = stamp };
             record.Count++;
             record.LastFailureUtc = nowUtc;
+            record.LastError = Shorten(error);
             return record.Count;
         }
+
+        internal static string Shorten(string error, int max = 1000) =>
+            string.IsNullOrWhiteSpace(error) ? null : error.Length <= max ? error.Trim() : error.Substring(0, max).Trim() + " ...";
 
         /// <returns>true when this same file has failed <see cref="MaxFailures"/> times or more.</returns>
         public bool GaveUpOn(string path, FileStamp stamp, out FailureRecord record) =>

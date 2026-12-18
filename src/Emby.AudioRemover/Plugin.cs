@@ -41,7 +41,10 @@ namespace Emby.AudioRemover
                 SettingsFileName,
                 applicationHost.Resolve<IJsonSerializer>(),
                 applicationHost.Resolve<ILogManager>().GetLogger(Name));
-            _logDirectory = applicationHost.Resolve<IApplicationPaths>().LogDirectoryPath;
+            _logDirectory = RunLog.FolderIn(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath);
+            // Run logs of 1.0.6 and older sit in Emby's log folder, where Emby's own clean-up deletes them after a few days.
+            MediaProcessor.ChangesFolder = _logDirectory;
+            try { RunLog.MoveOldLogs(applicationHost.Resolve<IApplicationPaths>().LogDirectoryPath, _logDirectory); } catch (Exception) { }
             _state = new StateStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             Whisper = new WhisperInstall(Path.Combine(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "AudioRemover-whisper"));
             SuggestionStore = new SuggestionStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());

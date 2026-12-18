@@ -26,7 +26,7 @@ namespace Emby.AudioRemover.ScheduledTasks
             _libraryMonitor = libraryMonitor;
             _embyLog = logManager.GetLogger("AudioRemover");
             _log = _embyLog;
-            _logDirectory = appPaths.LogDirectoryPath;
+            _logDirectory = RunLog.FolderIn(appPaths.PluginConfigurationsPath);
             _store = new StateStore(appPaths.PluginConfigurationsPath, json);
         }
 
