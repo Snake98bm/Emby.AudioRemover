@@ -37,10 +37,22 @@ namespace Emby.AudioRemover.Core
         public FileStamp Result { get; set; }
 
         /// <summary>
+        /// Size and date of the files its rewrites started from, newest last. SubTools looks here to tell a video changed by
+        /// AudioRemover from a new copy. Null for backups made before 1.2.
+        /// </summary>
+        public List<FileStamp> StartedFrom { get; set; }
+
+        /// <summary>
         /// The backup of an earlier file with this name: the file was replaced by a new copy since. Kept and listed, but
         /// never taken for the new file's original, and only restored when it is ticked on its own.
         /// </summary>
         public bool Superseded { get; set; }
+
+        /// <summary>When a later rewrite last used this backup as the original; null when none has.</summary>
+        public DateTime? LastUsedUtc { get; set; }
+
+        /// <summary>Where "Delete backups older than (days)" counts from: the latest change it undoes.</summary>
+        public DateTime AgeFromUtc() => LastUsedUtc.HasValue && LastUsedUtc.Value > CreatedUtc ? LastUsedUtc.Value : CreatedUtc;
     }
 
     /// <summary>A video whose rewrite failed: the file as it was then, and how many runs in a row it failed.</summary>
@@ -74,6 +86,16 @@ namespace Emby.AudioRemover.Core
 
         /// <summary>Videos left unchanged because the disk didn't have room to rewrite them.</summary>
         public int NoSpace { get; set; }
+
+        /// <summary>Videos left alone because their rewrite failed too often.</summary>
+        public int GivenUp { get; set; }
+
+        /// <summary>Videos left for a later run: waiting for SubTools, or for something that wasn't working.</summary>
+        public int Later { get; set; }
+
+        /// <summary>How many of <see cref="Later"/> wait for SubTools to check them first.</summary>
+        public int WaitingForSubTools { get; set; }
+
         public string LogFile { get; set; }
 
         /// <summary>Set when the run stopped before checking any videos, e.g. no libraries selected.</summary>
@@ -119,6 +141,26 @@ namespace Emby.AudioRemover.Core
         /// <summary>Videos put back by the restore task. They are left alone until "Re-check every video" is used.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 
+        /// <summary>
+        /// Since when a video has waited for SubTools to check it. After <see cref="LongestWaitDays"/> days it is done
+        /// without: SubTools may be in test mode or not cover its library, and would never get to it.
+        /// </summary>
+        public Dictionary<string, DateTime> WaitingSince { get; set; } = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        public const int LongestWaitDays = 14;
+
+        /// <returns>false when the video has waited long enough.</returns>
+        public bool KeepWaiting(string path, DateTime nowUtc)
+        {
+            if (!WaitingSince.TryGetValue(path, out var since)) WaitingSince[path] = since = nowUtc;
+            return nowUtc - since < TimeSpan.FromDays(LongestWaitDays);
+        }
+
+        /// <summary>The videos left alone after too many failures, unchanged since, with why; newest first.</summary>
+        public List<KeyValuePair<string, FailureRecord>> GivenUpVideos(Func<string, FileStamp> stampOf) =>
+            Failures.Where(f => f.Value != null && f.Value.Count >= MaxFailures && stampOf(f.Key) is FileStamp now && GaveUpOn(f.Key, now, out _))
+                .OrderByDescending(f => f.Value.LastFailureUtc).ToList();
+
         /// <summary>The video being changed right now, so leftovers can be cleaned up if Emby stops mid-way.</summary>
         public string InProgress { get; set; }
 
@@ -160,9 +202,10 @@ namespace Emby.AudioRemover.Core
                 SettingsSignature = SettingsSignature,
                 Processed = new Dictionary<string, FileStamp>(Processed, StringComparer.OrdinalIgnoreCase),
                 Restored = new List<string>(Restored),
+                WaitingSince = new Dictionary<string, DateTime>(WaitingSince, StringComparer.OrdinalIgnoreCase),
                 Failures = new Dictionary<string, FailureRecord>(Failures, StringComparer.OrdinalIgnoreCase),
                 // Copies: a test run may point them at moved videos, and that mustn't reach the real list.
-                Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc, Changes = b.Changes, Result = b.Result, Superseded = b.Superseded }).ToList()
+                Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc, Changes = b.Changes, Result = b.Result, StartedFrom = b.StartedFrom, Superseded = b.Superseded, LastUsedUtc = b.LastUsedUtc }).ToList()
             };
             if (recheckEverything) copy.ForgetEverything();
             copy.ApplySettingsSignature(signature);
@@ -185,17 +228,51 @@ namespace Emby.AudioRemover.Core
             _json = json;
         }
 
+        public const string PreviousSuffix = ".previous";
+
+        /// <summary>Set when a load fell back to the second copy; the next run logs it as a warning and clears it.</summary>
+        public static string LastFallback { get; set; }
+
         public AudioRemoverState Load()
         {
             lock (Lock)
             {
-                if (!File.Exists(_path)) return new AudioRemoverState();
-                var state = _json.DeserializeFromFile<AudioRemoverState>(_path) ?? new AudioRemoverState();
+                var previous = _path + PreviousSuffix;
+                if (!File.Exists(_path) && !File.Exists(previous)) return new AudioRemoverState();
+                AudioRemoverState state = null;
+                try
+                {
+                    if (File.Exists(_path) && new FileInfo(_path).Length > 0) state = _json.DeserializeFromFile<AudioRemoverState>(_path);
+                }
+                catch (Exception ex)
+                {
+                    if (!File.Exists(previous)) throw;
+                    LastFallback = $"the record file {_path} couldn't be read ({ex.Message}); using the copy from the save before";
+                }
+                if (state == null && File.Exists(previous))
+                {
+                    // Main file missing, empty or unreadable (a power cut just after a save): set aside, the save before used.
+                    LastFallback = LastFallback ?? $"the record file {_path} was missing or empty; using the copy from the save before";
+                    try { if (File.Exists(_path)) File.Move(_path, _path + ".damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)); } catch (Exception) { }
+                    state = _json.DeserializeFromFile<AudioRemoverState>(previous);
+                }
+                state = state ?? new AudioRemoverState();
                 state.Processed = new Dictionary<string, FileStamp>(state.Processed ?? new Dictionary<string, FileStamp>(), StringComparer.OrdinalIgnoreCase);
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();
                 state.Failures = new Dictionary<string, FailureRecord>(state.Failures ?? new Dictionary<string, FailureRecord>(), StringComparer.OrdinalIgnoreCase);
                 return state;
+            }
+        }
+
+        /// <summary>Load, change and save as one step, so a save by another task in between isn't undone.</summary>
+        public void Update(Action<AudioRemoverState> change)
+        {
+            lock (Lock)
+            {
+                var state = Load();
+                change(state);
+                Save(state);
             }
         }
 
@@ -205,9 +282,16 @@ namespace Emby.AudioRemover.Core
             {
                 var temp = _path + ".tmp";
                 _json.SerializeToFile(state, temp);
-                // One step, so a crash never leaves the record (and the list of backups) half-written or missing.
-                if (File.Exists(_path)) File.Replace(temp, _path, null);
-                else File.Move(temp, _path);
+                // Through to the disk before the swap, so a power cut can't leave an empty record behind the new name.
+                try { using (var f = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite)) f.Flush(true); } catch (Exception) { }
+                // One step, so a crash never leaves the record (and the list of backups) half-written or missing; the
+                // record before it is kept as a second copy to fall back on.
+                if (File.Exists(_path) && new FileInfo(_path).Length > 0) File.Replace(temp, _path, _path + PreviousSuffix);
+                else
+                {
+                    if (File.Exists(_path)) File.Delete(_path);
+                    File.Move(temp, _path);
+                }
             }
         }
     }

@@ -23,14 +23,28 @@ namespace Emby.AudioRemover.Core
         /// there, the set-aside copy is a leftover and <see cref="Clean"/> deletes it.
         /// </summary>
         /// <returns>true when the original was put back.</returns>
-        public static bool PutBackOriginal(string videoPath)
+        /// <param name="isListed">
+        /// When given: a video left missing with a backup next to it under the backup name that is on no list (Emby stopped
+        /// between the two renames of the next-to-the-video mode) gets that file back as the video.
+        /// </param>
+        public static bool PutBackOriginal(string videoPath, Func<string, bool> isListed = null)
         {
             try
             {
+                if (File.Exists(videoPath)) return false;
                 var aside = videoPath + OldSuffix;
-                if (!File.Exists(aside) || File.Exists(videoPath)) return false;
-                File.Move(aside, videoPath);
-                return true;
+                if (File.Exists(aside))
+                {
+                    File.Move(aside, videoPath);
+                    return true;
+                }
+                var sideBySide = videoPath + BackupPaths.SideBySideSuffix;
+                if (isListed != null && File.Exists(sideBySide) && !isListed(sideBySide))
+                {
+                    File.Move(sideBySide, videoPath);
+                    return true;
+                }
+                return false;
             }
             catch (Exception)
             {

@@ -20,15 +20,15 @@ public class HashMatchedSubtitlesTests
         var folder = NewFolder();
         try
         {
-            Assert.Null(SubRemoverSettings.Read(folder, new TestJsonSerializer()));
+            Assert.Null(SubRemoverSettings.Read(folder, new TestJsonSerializer(), subRemoverLoaded: false));
             File.WriteAllText(Path.Combine(folder, SubRemoverSettings.FileName),
                 "{\"DryRun\":false,\"KeepLanguages\":\"eng,ger\",\"DownloadHashMatchedSubtitles\":true,\"OcrModel\":\"Both\"}");
-            var settings = SubRemoverSettings.Read(folder, new TestJsonSerializer());
+            var settings = SubRemoverSettings.Read(folder, new TestJsonSerializer(), subRemoverLoaded: true);
             Assert.True(settings.DownloadHashMatchedSubtitles);
             Assert.Equal(new[] { "eng", "ger" }, settings.KeptLanguages().ToArray());
             Assert.Equal(10, settings.HashDownloadsPerDay);
             File.WriteAllText(Path.Combine(folder, SubRemoverSettings.FileName), "{\"HashDownloadsPerDay\":3}");
-            Assert.Equal(3, SubRemoverSettings.Read(folder, new TestJsonSerializer()).HashDownloadsPerDay);
+            Assert.Equal(3, SubRemoverSettings.Read(folder, new TestJsonSerializer(), subRemoverLoaded: true).HashDownloadsPerDay);
         }
         finally
         {
@@ -112,7 +112,7 @@ public class HashMatchedSubtitlesTests
         try
         {
             File.WriteAllText(Path.Combine(folder, SubRemoverSettings.FileName), json);
-            Assert.Equal(on, SubRemoverSettings.Read(folder, new TestJsonSerializer()).DownloadsHashMatched);
+            Assert.Equal(on, SubRemoverSettings.Read(folder, new TestJsonSerializer(), subRemoverLoaded: true).DownloadsHashMatched);
         }
         finally
         {

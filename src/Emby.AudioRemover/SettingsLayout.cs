@@ -134,6 +134,7 @@ namespace Emby.AudioRemover
                     F(nameof(PluginOptions.BackupMode)),
                     F(nameof(PluginOptions.BackupFolder)),
                     F(nameof(PluginOptions.BackupRetentionDays)),
+                    F(nameof(PluginOptions.KeepFreeGb)),
                     H("Restore"),
                     W(RestoreWidget)
                 }

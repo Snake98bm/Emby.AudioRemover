@@ -24,7 +24,13 @@ namespace Emby.AudioRemover
         Failed,
 
         /// <summary>Left alone for now: not enough free disk space to rewrite it. Not a failure of the video.</summary>
-        NoSpace
+        NoSpace,
+
+        /// <summary>Left alone: its rewrite failed too often. Tried again when the file or the settings change.</summary>
+        GivenUp,
+
+        /// <summary>Not decided yet: it waits for SubTools, or for something that isn't working right now.</summary>
+        Later
     }
 
     public class MediaProcessor
@@ -53,6 +59,7 @@ namespace Emby.AudioRemover
         private readonly HashMatchedSubtitles _hashSubtitles;
         private readonly SubRemoverSettings _subRemoverSettings;
         private readonly Lazy<SubRemoverChecks> _subRemoverChecks;
+        private readonly OtherPluginRecord _otherPlugin;
         private bool _checksLogged;
 
         /// <summary>Videos left for later by "Wait until SubRemover has checked a video" (or that would be, in test mode).</summary>
@@ -62,8 +69,9 @@ namespace Emby.AudioRemover
         public MediaProcessor(FfmpegRunner runner, ILibraryMonitor libraryMonitor, IProviderManager providerManager,
             IFileSystem fileSystem, IJsonSerializer json, ILogger log, WhisperInstall whisper = null,
             Func<ILogger, HashMatchedSubtitles> hashSubtitles = null, SubRemoverSettings subRemoverSettings = null,
-            Func<SubRemoverChecks> subRemoverChecks = null)
+            Func<SubRemoverChecks> subRemoverChecks = null, OtherPluginRecord otherPlugin = null)
         {
+            _otherPlugin = otherPlugin;
             _hashSubtitles = hashSubtitles?.Invoke(log);
             _subRemoverSettings = subRemoverSettings;
             _subRemoverChecks = subRemoverChecks == null ? null : new Lazy<SubRemoverChecks>(subRemoverChecks);
@@ -157,9 +165,9 @@ namespace Emby.AudioRemover
                           ")" +
                           (string.IsNullOrEmpty(failed.LastError) ? "" : ": " + failed.LastError) +
                           ". It is tried again when the file changes, the settings change or 'Re-check every video' is used.");
-                return Outcome.NothingToDo;
+                return Outcome.GivenUp;
             }
-            if (MustWaitForSubRemover(path, options, state)) return Outcome.NothingToDo;
+            if (MustWaitForSubRemover(path, options, state)) return Outcome.Later;
 
             var before = await Probe(path, ct).ConfigureAwait(false);
             if (before == null) return Outcome.Failed;
@@ -173,7 +181,7 @@ namespace Emby.AudioRemover
                 // It can't act on what it couldn't hear. Rather than decide by the tags it doubts (and save that as done),
                 // the video waits for a run where Whisper works.
                 _log.Info("AudioRemover: " + path + ": left for a later run - it needs listening, and Whisper isn't working (see the warning above)");
-                return Outcome.NothingToDo;
+                return Outcome.Later;
             }
 
             var plan = AudioPlanner.Plan(before, Settings(options), path);
@@ -186,7 +194,7 @@ namespace Emby.AudioRemover
                 if (lone.Heard == null && !await ListenTo(path, before, new List<ProbeStream> { lone }, options, ct).ConfigureAwait(false))
                 {
                     _log.Info("AudioRemover: " + path + ": left for a later run - its lone track needs listening, and Whisper isn't working (see the warning above)");
-                    return Outcome.NothingToDo;
+                    return Outcome.Later;
                 }
                 AudioPlanner.Retag(plan, lone);
             }
@@ -218,7 +226,7 @@ namespace Emby.AudioRemover
             {
                 _log.Info("AudioRemover: " + path + ": left for a later run - SubRemover's settings couldn't be read, so it isn't known " +
                           "whether hash-matched subtitles should be downloaded first");
-                return Outcome.NothingToDo;
+                return Outcome.Later;
             }
             if (_hashSubtitles != null && _subRemoverSettings?.DownloadsHashMatched == true && IsOriginal(path, state)
                 && !_hashSubtitles.AlreadyChecked(path))
@@ -227,7 +235,7 @@ namespace Emby.AudioRemover
                     before.streams.Where(s => SubRemoverSettings.IsTextSubtitle(s.codec_type, s.codec_name)).Select(s => s.Language),
                     SubtitleFileLanguages(path));
                 if ((await _hashSubtitles.Lookup(item, languages, options.DryRun ? HashMode.LogOnly : HashMode.Download, ct, _subRemoverSettings.HashDownloadsPerDay).ConfigureAwait(false)).Check == HashCheck.TryLater)
-                    return Outcome.NothingToDo;
+                    return Outcome.Later;
             }
 
             LogPlan(path, plan, options.DryRun);
@@ -241,13 +249,13 @@ namespace Emby.AudioRemover
             if (OtherToolIsWorkingOn(path))
             {
                 _log.Info("AudioRemover: SubRemover is changing {0} right now; leaving it for the next run", path);
-                return Outcome.NothingToDo;
+                return Outcome.Later;
             }
 
             // Before anything is written: is there room for the new file (and the backup copy)? A full disk leaves the
             // video alone until a later run; it doesn't count as a failure of the video.
-            var keepsBackup = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out _) != null;
-            var noRoom = FreeSpace.ProblemFor(path, options.BackupMode, options.BackupFolder, keepsBackup);
+            var keepsBackup = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out _, _otherPlugin) != null;
+            var noRoom = FreeSpace.ProblemFor(path, options.BackupMode, options.BackupFolder, keepsBackup, (long)options.KeepFreeGb << 30);
             if (noRoom != null)
             {
                 _log.Warn($"AudioRemover: left {path} unchanged: {noRoom}. It is tried again in the next run.");
@@ -283,7 +291,9 @@ namespace Emby.AudioRemover
             {
                 // Catches temp files from a remux that was cancelled or failed part-way.
                 foreach (var file in Leftovers.Clean(path)) _log.Debug("AudioRemover: deleted leftover {0}", file);
-                state.InProgress = null;
+                // The original couldn't be put back: the next run tries again.
+                if (File.Exists(path)) state.InProgress = null;
+                else _log.Error("AudioRemover: {0} is missing after a failed swap; the next run tries to put the original back", path);
                 store.Save(state);
             }
         }
@@ -408,10 +418,6 @@ namespace Emby.AudioRemover
         }
 
         /// <summary>
-        /// SubRemover's temporary file next to the video, still being written: it's rewriting that video at this moment.
-        /// One left behind by a crash stops being written to, so it doesn't block the video for good.
-        /// </summary>
-        /// <summary>
         /// "Wait until SubRemover has checked a video": true (and logged) for an original video SubRemover hasn't been
         /// through and whose hash-matched subtitles nobody has looked up yet.
         /// </summary>
@@ -427,7 +433,17 @@ namespace Emby.AudioRemover
                     ? "AudioRemover: SubRemover's record of checked videos couldn't be read, so videos it hasn't changed wait for a later run"
                     : $"AudioRemover: waiting for SubRemover where needed; it has checked {checks.Count} videos so far");
             }
-            if (checks.HasChecked(path) || !IsOriginal(path, state) || (_hashSubtitles?.AlreadyChecked(path) ?? false)) return false;
+            if (checks.HasChecked(path) || !IsOriginal(path, state) || (_hashSubtitles?.AlreadyChecked(path) ?? false))
+            {
+                state.WaitingSince.Remove(path);
+                return false;
+            }
+            if (!state.KeepWaiting(path, DateTime.UtcNow))
+            {
+                _log.Info("AudioRemover: " + path + ": SubRemover hasn't checked it in " + AudioRemoverState.LongestWaitDays +
+                          " days (it may be in test mode, or not cover this library), so it isn't waited for any longer");
+                return false;
+            }
 
             WaitingForSubRemover.Add(path);
             _log.Info("AudioRemover: " + path + ": " + (options.DryRun ? "would wait" : "left for later") +
@@ -439,12 +455,13 @@ namespace Emby.AudioRemover
         /// Not yet rewritten by AudioRemover (no backup of it) or SubRemover (no backup beside it): its hash is still the
         /// one subtitle sites know.
         /// </summary>
-        private static bool IsOriginal(string path, AudioRemoverState state)
+        private bool IsOriginal(string path, AudioRemoverState state)
         {
             // A backup made before 1.0.2 has no record of the rewritten file: the video then counts as changed.
             var stamp = MovedVideos.StampOrNull(path);
             if (BackupLedger.For(state, path).Any(b => b.Result == null || BackupLedger.IsOurOutput(b, stamp))) return false;
-            return !File.Exists(path + ".subremover.bak");
+            // With a backup folder there's nothing next to the video; SubRemover's record tells.
+            return !File.Exists(path + ".subremover.bak") && _otherPlugin?.Wrote(path, stamp) != true;
         }
 
         private static readonly HashSet<string> SubtitleExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -468,6 +485,10 @@ namespace Emby.AudioRemover
             }
         }
 
+        /// <summary>
+        /// SubRemover's temporary file next to the video, still being written: it's rewriting that video at this moment.
+        /// One left behind by a crash stops being written to, so it doesn't block the video for good.
+        /// </summary>
         internal static bool OtherToolIsWorkingOn(string path, DateTime? nowUtc = null)
         {
             var temp = new FileInfo(path + ".subremover-tmp");
@@ -487,13 +508,36 @@ namespace Emby.AudioRemover
             var temp = path + TempSuffix;
             TryDelete(temp);
             var beforeBytes = new FileInfo(path).Length;
-            var removed = plan.Remove.Select(s => s.index).ToList();
+            var removedAudio = plan.Remove.Select(s => s.index).ToList();
+            // Streams ffmpeg writes anew or can't copy into the same kind of file; to every index below they count as left out.
+            var leftOut = FfmpegArgs.LeftOutOfCopy(before, muxer);
+            var removed = removedAudio.Concat(leftOut).Distinct().ToList();
+            var attach = new List<FfmpegArgs.Attachment>();
             _libraryMonitor.ReportFileSystemChangeBeginning(path);
             try
             {
+                var keptAttachments = before.streams.Count(st => st.codec_type == "attachment");
+                foreach (var pic in before.streams.Where(st => leftOut.Contains(st.index) && st.IsAttachedPicture))
+                {
+                    var file = path + ".pic" + pic.index + TempSuffix;
+                    var got = await _runner.RunFfmpeg(FfmpegArgs.ExtractPicture(path, pic.index, file), ct, null, file, RewriteStall).ConfigureAwait(false);
+                    if (!got.Success || !File.Exists(file))
+                    {
+                        _lastFailure = $"couldn't keep its cover picture #{pic.index} (exit {got.ExitCode}: {got.StdErr})";
+                        _log.Error("AudioRemover: {0}: {1}. Original left unchanged.", path, _lastFailure);
+                        return false;
+                    }
+                    attach.Add(new FfmpegArgs.Attachment
+                    {
+                        StreamIndex = pic.index, File = file, TypeIndex = keptAttachments + attach.Count,
+                        MimeType = pic.Tag("mimetype") ?? (pic.codec_name == "png" ? "image/png" : "image/jpeg"),
+                        Name = pic.Tag("filename") ?? ("cover" + attach.Count + (pic.codec_name == "png" ? ".png" : ".jpg"))
+                    });
+                }
+                var fastStart = (muxer == "mp4" || muxer == "mov") && FfmpegArgs.IndexAtFront(path);
                 var result = await _runner.RunFfmpeg(
-                    FfmpegArgs.Remux(path, temp, muxer, removed, plan.DefaultChanges(), plan.StreamTitles(), plan.FileTitle, plan.LanguageChanges, before.NotDefault()),
-                    ct).ConfigureAwait(false);
+                    FfmpegArgs.Remux(path, temp, muxer, removed, plan.DefaultChanges(), plan.StreamTitles(), plan.FileTitle, plan.LanguageChanges, before.NotDefault(), attach, fastStart),
+                    ct, null, temp, RewriteStall).ConfigureAwait(false);
                 var failure = !result.Success ? $"exit {result.ExitCode}: {result.StdErr}" : OutputChecks.TruncationMessage(result.StdErr);
                 if (failure != null)
                 {
@@ -504,7 +548,22 @@ namespace Emby.AudioRemover
                 }
 
                 var after = await Probe(temp, ct).ConfigureAwait(false);
-                var problem = RemuxVerifier.Verify(before, after, plan.Remove.Count, beforeBytes, new FileInfo(temp).Length, removed)
+                // The kept picture and sound, in the original and in the new file.
+                var media = new HashSet<int>(before.streams.Where(st => !removed.Contains(st.index) &&
+                    ((st.codec_type == "video" && !st.IsAttachedPicture) || st.codec_type == "audio")).Select(st => st.index));
+                var newMedia = new HashSet<int>(media.Select(i => FfmpegArgs.OutputIndex(i, removed)));
+                bool? SameTailAt(double seconds)
+                {
+                    var o = Tail(path, media, seconds, ct);
+                    var n = Tail(temp, newMedia, seconds, ct);
+                    return RemuxVerifier.SameTail(o.Read, o.Last, n.Read, n.Last);
+                }
+                var problem = RemuxVerifier.Verify(before, after, plan.Remove.Count, beforeBytes, new FileInfo(temp).Length, removedAudio)
+                              ?? (after?.DurationSeconds is double newLength
+                                  ? CheckNewTail(temp, newMedia, newLength, () => SameTailAt(newLength), ct)
+                                  : null)
+                              ?? RemuxVerifier.CheckSideData(before, after, removed)
+                              ?? RemuxVerifier.CheckTracks(before, after, removedAudio)
                               ?? (plan.NewDefault != null
                                   ? RemuxVerifier.CheckDefault(after, RemuxVerifier.AudioPosition(before, plan.NewDefault.index, removed))
                                   : null);
@@ -533,20 +592,56 @@ namespace Emby.AudioRemover
             }
             finally
             {
+                foreach (var a in attach) TryDelete(a.File);
                 _libraryMonitor.ReportFileSystemChangeComplete(path, false);
             }
         }
 
+        /// <summary>A rewrite whose new file hasn't grown for this long is stuck (hung share or file): stopped, the video failed.</summary>
+        internal static readonly TimeSpan RewriteStall = TimeSpan.FromMinutes(10);
+
+        private static readonly TimeSpan TailLimit = TimeSpan.FromMinutes(2);
+
+        /// <summary>The last video or audio packet near <paramref name="seconds"/>; Read is false when ffprobe couldn't say.</summary>
+        private (bool Read, double? Last) Tail(string file, ISet<int> media, double seconds, CancellationToken ct)
+        {
+            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                limit.CancelAfter(TailLimit);
+                try
+                {
+                    var result = _runner.RunFfprobe(RemuxVerifier.PacketsFromArgs(file, seconds), limit.Token).GetAwaiter().GetResult();
+                    if (!result.Success || !string.IsNullOrWhiteSpace(result.StdErr)) return (false, null);
+                    return (true, RemuxVerifier.LastMediaPacket(result.StdOut, media));
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return (false, null); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) { return (false, null); }
+            }
+        }
+
+        /// <summary>The new file's picture and sound reach the length its header gives (see <see cref="RemuxVerifier.CheckNewFileWhole"/>).</summary>
+        private string CheckNewTail(string temp, ISet<int> newMedia, double newLength, Func<bool?> sameAsOriginal, CancellationToken ct)
+        {
+            var tail = Tail(temp, newMedia, newLength, ct);
+            return RemuxVerifier.CheckNewFileWhole(newLength, tail.Read, tail.Last, sameAsOriginal);
+        }
+
+        /// <summary>A probe for a comparison only: null when it fails.</summary>
         private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state)
         {
+            var from = MovedVideos.StampOrNull(path);
             // The backup that holds this video's original is kept; a backup of an earlier file of the same name is not it.
-            var kept = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out var replaced);
+            var kept = BackupLedger.OriginalOf(state, path, from, File.Exists, out var replaced, _otherPlugin);
             if (replaced)
                 _log.Info("AudioRemover: {0} has a backup, but the file was replaced by a new copy since. The new copy gets its own backup; the older one stays on the restore list.", path);
 
+            else if (kept != null && !BackupLedger.For(state, path).Any(b => BackupLedger.IsOurOutput(b, from)))
+                _log.Info("AudioRemover: {0} was changed by SubTools (or only its date was reset) since AudioRemover wrote it; its first backup stays the original", path);
+
             var result = BackupManager.ReplaceVideo(path, temp, options.BackupMode, options.BackupFolder, kept?.BackupPath);
             // What was changed, for the restore list (and its "Why" filter).
-            BackupLedger.Record(state, path, result, kept, replaced, result.Success ? MovedVideos.StampOrNull(path) : null, BackupNotes.Describe(plan));
+            BackupLedger.Record(state, path, result, kept, replaced, result.Success ? MovedVideos.StampOrNull(path) : null, BackupNotes.Describe(plan), from);
             if (result.OlderBackupTo != null)
                 _log.Info("AudioRemover: the backup {0} belongs to an earlier file of that name; renamed it to {1}", result.OlderBackupFrom, result.OlderBackupTo);
             if (!result.Success)
@@ -556,7 +651,16 @@ namespace Emby.AudioRemover
                 return false;
             }
 
-            if (result.Message != null) _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
+            if (result.Message != null)
+            {
+                // Once per run as a warning (it is usually the same for every video on a share); after that a debug line.
+                if (UnixPermissions.IsWarning(result.Message) && !_warnedPermissions)
+                {
+                    _warnedPermissions = true;
+                    _log.Warn("AudioRemover: {0}: {1}", path, result.Message);
+                }
+                else _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
+            }
             _log.Info("AudioRemover: updated {0}{1}", path, result.BackupPath != null ? " (backup: " + result.BackupPath + ")" : " (no backup kept)");
             if (ChangesFolder != null)
                 RunLog.AppendChange(ChangesFolder, "changed " + DescribePlan(path, plan, false).Substring("AudioRemover ".Length) +
@@ -565,6 +669,8 @@ namespace Emby.AudioRemover
         }
 
         private static void TryDelete(string path) => BackupManager.TryDelete(path);
+
+        private bool _warnedPermissions;
 
         /// <summary>Why the current video's rewrite failed, for its failure record.</summary>
         private string _lastFailure;

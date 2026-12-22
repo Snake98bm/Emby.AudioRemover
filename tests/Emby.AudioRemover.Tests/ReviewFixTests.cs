@@ -77,7 +77,7 @@ public sealed class ReviewFixTests : IDisposable
         Assert.Equal("/m/a.mkv", loaded.InProgress);
         Assert.True(loaded.IsRestored("/M/B.MKV"));
         Assert.Single(loaded.Backups);
-        Assert.Equal(new[] { "Emby.AudioRemover.state.json" }, Directory.GetFiles(_dir).Select(Path.GetFileName));
+        Assert.Equal(new[] { "Emby.AudioRemover.state.json", "Emby.AudioRemover.state.json.previous" }, Directory.GetFiles(_dir).Select(Path.GetFileName).OrderBy(f => f, StringComparer.Ordinal));
     }
 
     [Fact]

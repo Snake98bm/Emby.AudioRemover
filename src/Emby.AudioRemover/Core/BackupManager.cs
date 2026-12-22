@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace Emby.AudioRemover.Core
@@ -29,8 +30,10 @@ namespace Emby.AudioRemover.Core
         /// </summary>
         public static ReplaceResult Replace(string original, string replacement, BackupMode mode, string backupFolder)
         {
-            var usual = BackupPaths.For(original, mode, backupFolder);
-            return ReplaceVideo(original, replacement, mode, backupFolder, usual != null && File.Exists(usual) ? usual : null);
+            // A backup made before 1.2 sits straight under the backup folder; it is still this file's original.
+            var keep = new[] { BackupPaths.Legacy(original, mode, backupFolder), BackupPaths.For(original, mode, backupFolder) }
+                .FirstOrDefault(p => p != null && File.Exists(p));
+            return ReplaceVideo(original, replacement, mode, backupFolder, keep);
         }
 
         /// <summary>
@@ -117,7 +120,13 @@ namespace Emby.AudioRemover.Core
                 };
             }
 
-            if (!sideBySide) TryDelete(aside);
+            if (!sideBySide)
+            {
+                TryDelete(aside);
+                if (File.Exists(aside))
+                    permissionNote = (permissionNote == null ? "" : permissionNote + "; ") + UnixPermissions.Warning +
+                                     "the original set aside as " + aside + " couldn't be deleted; delete it by hand";
+            }
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
@@ -151,22 +160,47 @@ namespace Emby.AudioRemover.Core
         /// Puts the backup back. <paramref name="setAsideTo"/>: when the file there now isn't the one AudioRemover wrote (a
         /// newer copy), it is moved to this name instead of being deleted. Null deletes the present file as before.
         /// </summary>
-        public static void Restore(BackupEntry entry, string setAsideTo = null)
+        /// <returns>
+        /// False when the film is back but the backup copy in the backup folder couldn't be deleted (read-only, in use): it
+        /// is restored all the same, and the backup stays on the list.
+        /// </returns>
+        public static bool Restore(BackupEntry entry, string setAsideTo = null)
         {
             var original = entry.OriginalPath;
-            if (entry.BackupPath == original + BackupPaths.SideBySideSuffix)
+            var sideBySide = entry.BackupPath == original + BackupPaths.SideBySideSuffix;
+            // Backup in another folder (maybe another drive): copied next to the original first, so a failed copy never
+            // loses the current file.
+            var temp = sideBySide ? entry.BackupPath : original + Leftovers.RestoreSuffix;
+            if (!sideBySide)
             {
-                MoveOrDelete(original, setAsideTo);
-                File.Move(entry.BackupPath, original);
-                return;
+                try { File.Copy(entry.BackupPath, temp, true); }
+                catch { TryDelete(temp); throw; }
             }
 
-            // Backup is in another folder (maybe another drive): copy next to the original first so a failed copy never loses the current file.
-            var temp = original + Leftovers.RestoreSuffix;
-            File.Copy(entry.BackupPath, temp, true);
-            MoveOrDelete(original, setAsideTo);
-            File.Move(temp, original);
-            File.Delete(entry.BackupPath);
+            // As a rewrite does: the present file is set aside (never deleted first), the original moved in, and only then
+            // is the one set aside deleted. A failure (the video is in use) puts everything back and leaves no copy behind.
+            var aside = setAsideTo ?? original + Leftovers.OldSuffix;
+            var movedAside = false;
+            try
+            {
+                if (File.Exists(original))
+                {
+                    if (setAsideTo == null) TryDelete(aside);
+                    File.Move(original, aside);
+                    movedAside = true;
+                }
+                File.Move(temp, original);
+            }
+            catch
+            {
+                if (movedAside && !File.Exists(original)) { try { File.Move(aside, original); } catch { } }
+                if (!sideBySide) TryDelete(temp);
+                throw;
+            }
+            if (movedAside && setAsideTo == null) TryDelete(aside);
+            if (sideBySide) return true;
+            TryDelete(entry.BackupPath);
+            return !File.Exists(entry.BackupPath);
         }
 
         /// <summary>Where a newer copy of <paramref name="original"/> goes when a backup is put back over it: a name Emby doesn't read as a video.</summary>
@@ -177,16 +211,17 @@ namespace Emby.AudioRemover.Core
             return aside;
         }
 
-        private static void MoveOrDelete(string path, string setAsideTo)
-        {
-            if (!File.Exists(path)) return;
-            if (setAsideTo == null) File.Delete(path);
-            else File.Move(path, setAsideTo);
-        }
-
+        /// <summary>Deletes a file of ours if it can; a read-only mark (Windows) is cleared first.</summary>
         public static void TryDelete(string path)
         {
-            try { if (path != null && File.Exists(path)) File.Delete(path); } catch { }
+            try
+            {
+                if (path == null || !File.Exists(path)) return;
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+                File.Delete(path);
+            }
+            catch { }
         }
     }
 }
