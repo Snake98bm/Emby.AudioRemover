@@ -235,6 +235,24 @@ public class Review1222Tests : IDisposable
     }
 
     [Fact]
+    public void MediaHealths_record_is_read_too_and_a_chain_is_followed()
+    {
+        var json = new TestJsonSerializer();
+        void Note(string file, FileStamp from, FileStamp result) => json.SerializeToFile(new OtherPluginRecord.SavedState
+        {
+            Backups = new List<OtherPluginRecord.SavedBackup> { new() { OriginalPath = "/m/a.mkv", BackupPath = "/m/x.bak", Result = result, StartedFrom = new List<FileStamp> { from } } }
+        }, Path.Combine(_dir, file));
+        // AudioRemover wrote 1, MediaHealth made 2 of it, SubTools made 3 of that.
+        Note(OtherPluginRecord.MediaHealthFileName, St(1, 1), St(2, 2));
+        Note(OtherPluginRecord.FileName, St(2, 2), St(3, 3));
+        var other = new OtherPluginRecord(_dir, json);
+        Assert.True(other.ChangedInPlace("/m/a.mkv", St(1, 1), St(2, 2)));
+        Assert.True(other.ChangedInPlace("/m/a.mkv", St(1, 1), St(3, 3)));
+        Assert.False(other.ChangedInPlace("/m/a.mkv", St(1, 1), St(4, 4)));
+        Assert.False(other.ChangedInPlace("/m/b.mkv", St(1, 1), St(3, 3)));
+    }
+
+    [Fact]
     public void A_removed_SubRemover_is_not_followed_whatever_it_left_behind()
     {
         Write(SubRemoverSettings.FileName, "{\"DownloadHashMatchedSubtitles\":true}");

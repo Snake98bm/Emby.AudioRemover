@@ -7,13 +7,14 @@ using MediaBrowser.Model.Serialization;
 namespace Emby.AudioRemover.Core
 {
     /// <summary>
-    /// SubTools' (SubRemover's) own list of backups, read from its record. Both plugins rewrite the same videos: when a
-    /// video isn't the file AudioRemover wrote any more, this tells "SubTools changed that same file since" (AudioRemover's
-    /// backup still holds the original) from "a new copy was put there" (it needs a backup of its own).
+    /// SubTools' (SubRemover's) and MediaHealth's own lists of backups, read from their records. All three plugins rewrite the same
+    /// videos: when a video isn't the file AudioRemover wrote any more, this tells "another plugin changed that same file
+    /// since" (AudioRemover's backup still holds the original) from "a new copy was put there" (it needs a backup of its own).
     /// </summary>
     public class OtherPluginRecord
     {
         public const string FileName = SubRemoverChecks.FileName;
+        public const string MediaHealthFileName = "Emby.MediaHealth.state.json";
 
         // Only the parts needed here; the JSON reader skips the rest of the file. Public, so any JSON reader can fill them.
         public class SavedState
@@ -30,76 +31,99 @@ namespace Emby.AudioRemover.Core
             public bool Superseded { get; set; }
         }
 
-        private readonly Func<List<SavedBackup>> _read;
+        /// <summary>One plugin's record, read again when its file changed: that plugin may save it while a run here is going.</summary>
+        private sealed class Source
+        {
+            public Func<List<SavedBackup>> Read;
+            public Func<FileStamp> Version;
+            private FileStamp _readVersion;
+            private List<SavedBackup> _backups;
+
+            // One caller at a time: several videos may be worked on side by side.
+            public List<SavedBackup> Backups()
+            {
+                lock (Read) return ReadBackups();
+            }
+
+            private List<SavedBackup> ReadBackups()
+            {
+                var version = Version();
+                if (version == null) return new List<SavedBackup>();
+                if (_backups != null && version.Matches(_readVersion)) return _backups;
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        var read = Read();
+                        if (read != null)
+                        {
+                            _readVersion = version;
+                            return _backups = read.Where(b => b?.OriginalPath != null).ToList();
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    System.Threading.Thread.Sleep(200);
+                }
+                // Can't be told: a file that isn't ours then counts as a new copy, which only costs a second backup.
+                return new List<SavedBackup>();
+            }
+        }
+
+        private readonly List<Source> _sources;
         private readonly Func<string, FileStamp> _stampOf;
-        private readonly Func<FileStamp> _version;
-        private FileStamp _readVersion;
-        private List<SavedBackup> _backups;
 
         public OtherPluginRecord(string configurationsFolder, IJsonSerializer json)
         {
-            var path = Path.Combine(configurationsFolder, FileName);
-            _version = () => MovedVideos.StampOrNull(path);
-            _read = () => json.DeserializeFromFile<SavedState>(path)?.Backups;
+            _sources = new[] { FileName, MediaHealthFileName }.Select(name =>
+            {
+                var path = Path.Combine(configurationsFolder, name);
+                return new Source { Version = () => MovedVideos.StampOrNull(path), Read = () => json.DeserializeFromFile<SavedState>(path)?.Backups };
+            }).ToList();
             _stampOf = MovedVideos.StampOrNull;
         }
 
         /// <summary>For tests: a fixed list.</summary>
         internal OtherPluginRecord(List<SavedBackup> backups, Func<string, FileStamp> stampOf)
         {
-            _version = () => new FileStamp();
-            _read = () => backups;
+            _sources = new List<Source> { new Source { Version = () => new FileStamp(), Read = () => backups } };
             _stampOf = stampOf;
-        }
-
-        // Read again when the file changed: the other plugin may save it while a run here is going.
-        // One caller at a time: several videos may be worked on side by side.
-        private List<SavedBackup> Backups()
-        {
-            lock (_read) return ReadBackups();
-        }
-
-        private List<SavedBackup> ReadBackups()
-        {
-            var version = _version();
-            if (version == null) return new List<SavedBackup>();
-            if (_backups != null && version.Matches(_readVersion)) return _backups;
-            for (var attempt = 0; attempt < 3; attempt++)
-            {
-                try
-                {
-                    var read = _read();
-                    if (read != null)
-                    {
-                        _readVersion = version;
-                        return _backups = read.Where(b => b?.OriginalPath != null).ToList();
-                    }
-                }
-                catch (Exception)
-                {
-                }
-                System.Threading.Thread.Sleep(200);
-            }
-            // Can't be told: a file that isn't ours then counts as a new copy, which only costs a second backup.
-            return new List<SavedBackup>();
         }
 
         private IEnumerable<SavedBackup> WroteIt(string path, FileStamp current) =>
             current == null
                 ? Enumerable.Empty<SavedBackup>()
-                : Backups().Where(b => !b.Superseded && b.Result != null && b.Result.Matches(current)
+                : _sources.SelectMany(x => x.Backups()).Where(b => !b.Superseded && b.Result != null && b.Result.Matches(current)
                                        && string.Equals(b.OriginalPath, path, StringComparison.OrdinalIgnoreCase));
 
-        /// <summary>Whether the file as it is now was written by the other plugin.</summary>
+        /// <summary>Whether the file as it is now was written by one of the other plugins.</summary>
         public bool Wrote(string path, FileStamp current) => WroteIt(path, current).Any();
 
         /// <summary>
-        /// Whether the other plugin made the present file out of <paramref name="ours"/>, the file this plugin wrote last.
-        /// Its versions before the one that notes what a rewrite started from kept that file as their backup.
+        /// Whether the other plugins made the present file, in one or more steps, out of <paramref name="ours"/>, the file
+        /// this plugin wrote last. Versions before the one that notes what a rewrite started from kept that file as their backup.
         /// </summary>
-        public bool ChangedInPlace(string path, FileStamp ours, FileStamp current) =>
-            ours != null && WroteIt(path, current).Any(b => b.StartedFrom != null && b.StartedFrom.Count > 0
-                ? b.StartedFrom.Any(ours.Matches)
-                : b.BackupPath != null && ours.Matches(_stampOf(b.BackupPath)));
+        public bool ChangedInPlace(string path, FileStamp ours, FileStamp current)
+        {
+            if (ours == null || current == null) return false;
+            var seen = new List<FileStamp>();
+            var todo = new Stack<FileStamp>();
+            todo.Push(current);
+            while (todo.Count > 0)
+            {
+                var file = todo.Pop();
+                if (seen.Any(file.Matches)) continue;
+                seen.Add(file);
+                foreach (var b in WroteIt(path, file).ToList())
+                {
+                    var from = (b.StartedFrom ?? new List<FileStamp>()).Where(x => x != null).ToList();
+                    if (from.Count == 0 && b.BackupPath != null && _stampOf(b.BackupPath) is FileStamp kept) from.Add(kept);
+                    if (from.Any(ours.Matches)) return true;
+                    foreach (var x in from) todo.Push(x);
+                }
+            }
+            return false;
+        }
     }
 }
