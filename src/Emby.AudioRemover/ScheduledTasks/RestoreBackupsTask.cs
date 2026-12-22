@@ -111,6 +111,24 @@ namespace Emby.AudioRemover.ScheduledTasks
             return null;
         }
 
+        /// <summary>Whether the video there now is the file AudioRemover wrote (or there is none): only then may a restore replace it.</summary>
+        internal static bool IsOurs(IEnumerable<BackupEntry> backups, BackupEntry entry)
+        {
+            FileStamp present;
+            try
+            {
+                if (!File.Exists(entry.OriginalPath)) return true;
+                present = FileStamp.Of(entry.OriginalPath);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            if (entry.Superseded) return false;
+            return backups.Where(b => !b.Superseded && string.Equals(b.OriginalPath, entry.OriginalPath, StringComparison.OrdinalIgnoreCase))
+                .Any(b => BackupLedger.IsOurOutput(b, present));
+        }
+
         // The original is back: later backups of the same file hold copies AudioRemover had already changed. Restoring one
         // would undo the restore, so they go.
         private void DropLaterCopies(AudioRemoverState state, string path)
@@ -152,6 +170,7 @@ namespace Emby.AudioRemover.ScheduledTasks
 
             runLog.Summary("AudioRemover: restoring {0} backups. Details: {1}", entries.Count, runLog.FileName);
             var restored = 0;
+            var newer = 0;
             for (var i = 0; i < entries.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -160,12 +179,29 @@ namespace Emby.AudioRemover.ScheduledTasks
                 var entry = TrueOriginal(state, entries[i]);
                 if (entry == null) continue;
 
+                // The file there now may be a newer copy (replaced by a better rip or an upgrade since the backup was made):
+                // it is never deleted. A run for everything leaves such a file alone; a line ticked on its own is restored
+                // and the newer copy is kept beside it under another name.
+                string setAside = null;
+                if (!IsOurs(state.Backups, entry))
+                {
+                    if (ticked == null || entries.Count > 1)
+                    {
+                        newer++;
+                        _log.Warn("AudioRemover: left {0} alone: the video there now isn't the file AudioRemover wrote (it was replaced or changed since the backup). " +
+                                  "To put the backup back anyway, tick only this line and restore it; the present file is then kept as {1}", entry.OriginalPath, Path.GetFileName(entry.OriginalPath) + Leftovers.NewerSuffix);
+                        continue;
+                    }
+                    setAside = BackupManager.NewerCopyName(entry.OriginalPath);
+                }
+
                 _libraryMonitor.ReportFileSystemChangeBeginning(entry.OriginalPath);
                 state.InProgress = entry.OriginalPath;
                 _store.Save(state);
                 try
                 {
-                    BackupManager.Restore(entry);
+                    BackupManager.Restore(entry, setAside);
+                    if (setAside != null) _log.Warn("AudioRemover: the newer copy of {0} that was there is kept as {1}", entry.OriginalPath, setAside);
                     state.Backups.Remove(entry);
                     // Restored on purpose: later runs leave it alone, even after settings change.
                     state.MarkRestored(entry.OriginalPath);
@@ -188,6 +224,8 @@ namespace Emby.AudioRemover.ScheduledTasks
             _store.Save(state);
             progress.Report(100);
             runLog.Summary("AudioRemover: restored {0} of {1} backups. Details: {2}", restored, entries.Count, runLog.FileName);
+            if (newer > 0)
+                runLog.Summary("AudioRemover: {0} left alone because the video there now is a newer copy than the one AudioRemover changed. Tick one such line on its own to restore it; the newer copy is then kept beside it.", newer);
         }
     }
 }

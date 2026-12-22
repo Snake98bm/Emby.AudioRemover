@@ -37,6 +37,16 @@ public class FfmpegArgsTests
     }
 
     [Fact]
+    public void Remux_keeps_tracks_without_a_default_mark_unmarked()
+    {
+        var args = FfmpegArgs.Remux("in.mkv", "out.tmp", "matroska", new[] { 2 }, new Dictionary<int, bool> { [4] = true },
+            notDefault: new[] { 2, 3, 4, 5 });
+        var line = string.Join(" ", args);
+
+        Assert.Contains("-map_chapters 0 -disposition:2 -default -disposition:3 +default -disposition:4 -default", line);
+    }
+
+    [Fact]
     public void Remux_sets_titles_by_their_index_in_the_new_file()
     {
         var args = FfmpegArgs.Remux("in.mkv", "out.tmp", "matroska", new[] { 2 }, null, new Dictionary<int, string> { [5] = "Forced", [0] = "" },
