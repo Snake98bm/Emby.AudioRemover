@@ -147,12 +147,16 @@ namespace Emby.AudioRemover.Core
         /// <summary>In the name of a backup that was set aside because it belongs to an earlier file of the same name.</summary>
         public const string OlderMark = ".older-";
 
-        public static void Restore(BackupEntry entry)
+        /// <summary>
+        /// Puts the backup back. <paramref name="setAsideTo"/>: when the file there now isn't the one AudioRemover wrote (a
+        /// newer copy), it is moved to this name instead of being deleted. Null deletes the present file as before.
+        /// </summary>
+        public static void Restore(BackupEntry entry, string setAsideTo = null)
         {
             var original = entry.OriginalPath;
             if (entry.BackupPath == original + BackupPaths.SideBySideSuffix)
             {
-                if (File.Exists(original)) File.Delete(original);
+                MoveOrDelete(original, setAsideTo);
                 File.Move(entry.BackupPath, original);
                 return;
             }
@@ -160,9 +164,24 @@ namespace Emby.AudioRemover.Core
             // Backup is in another folder (maybe another drive): copy next to the original first so a failed copy never loses the current file.
             var temp = original + Leftovers.RestoreSuffix;
             File.Copy(entry.BackupPath, temp, true);
-            if (File.Exists(original)) File.Delete(original);
+            MoveOrDelete(original, setAsideTo);
             File.Move(temp, original);
             File.Delete(entry.BackupPath);
+        }
+
+        /// <summary>Where a newer copy of <paramref name="original"/> goes when a backup is put back over it: a name Emby doesn't read as a video.</summary>
+        public static string NewerCopyName(string original)
+        {
+            var aside = original + Leftovers.NewerSuffix;
+            for (var n = 2; File.Exists(aside); n++) aside = original + Leftovers.NewerSuffix + "-" + n;
+            return aside;
+        }
+
+        private static void MoveOrDelete(string path, string setAsideTo)
+        {
+            if (!File.Exists(path)) return;
+            if (setAsideTo == null) File.Delete(path);
+            else File.Move(path, setAsideTo);
         }
 
         public static void TryDelete(string path)

@@ -15,6 +15,12 @@ namespace Emby.AudioRemover.Core
         public int Count(string codecType) =>
             streams.Count(s => string.Equals(s.codec_type, codecType, StringComparison.OrdinalIgnoreCase));
 
+        /// <summary>Video, audio and subtitle streams whose default flag is off: kept that way in a rewrite (see <see cref="FfmpegArgs.Remux"/>).</summary>
+        public IEnumerable<int> NotDefault() =>
+            streams.Where(s => (s.codec_type == "video" || s.codec_type == "audio" || s.codec_type == "subtitle")
+                               && (s.disposition == null || !s.disposition.TryGetValue("default", out var d) || d == 0))
+                   .Select(s => s.index);
+
         public double? DurationSeconds =>
             double.TryParse(format?.duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : (double?)null;
     }

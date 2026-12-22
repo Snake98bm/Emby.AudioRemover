@@ -284,6 +284,9 @@ namespace Emby.AudioRemover
 
         /// <summary>Shown instead when nothing was recorded (older backups).</summary>
         public string ChangesNote { get; set; }
+
+        /// <summary>The video there now isn't the file AudioRemover wrote: it was replaced or changed since the backup.</summary>
+        public bool Newer { get; set; }
     }
 
     public class ReasonDto
@@ -451,7 +454,8 @@ namespace Emby.AudioRemover
                     Made = b.CreatedUtc.ToLocalTime().ToString("d MMM HH:mm", CultureInfo.InvariantCulture),
                     Missing = !File.Exists(b.BackupPath),
                     Changes = b.Changes ?? new List<string>(),
-                    ChangesNote = b.Changes == null ? "Changes weren't recorded (backup made before 1.0.1)" : null
+                    ChangesNote = b.Changes == null ? "Changes weren't recorded (backup made before 1.0.1)" : null,
+                    Newer = !ScheduledTasks.RestoreBackupsTask.IsOurs(all, b)
                 }).ToList()
             };
         }

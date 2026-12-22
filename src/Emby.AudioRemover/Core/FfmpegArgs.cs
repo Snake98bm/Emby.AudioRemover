@@ -45,7 +45,7 @@ namespace Emby.AudioRemover.Core
         /// <param name="setLanguages">Language tags to change, by input stream index.</param>
         public static IList<string> Remux(string input, string output, string muxer, IEnumerable<int> removeStreamIndexes,
             IDictionary<int, bool> setDefault = null, IDictionary<int, string> setTitles = null, string fileTitle = null,
-            IDictionary<int, string> setLanguages = null)
+            IDictionary<int, string> setLanguages = null, IEnumerable<int> notDefault = null)
         {
             var removed = removeStreamIndexes.OrderBy(i => i).ToList();
             var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-y", "-i", input, "-map", "0" };
@@ -57,7 +57,14 @@ namespace Emby.AudioRemover.Core
             args.AddRange(new[] { "-c", "copy", "-map_metadata", "0", "-map_chapters", "0" });
 
             // "+default"/"-default" change only that flag; a plain value would also wipe comment and visual_impaired.
-            foreach (var change in (setDefault ?? new Dictionary<int, bool>()).OrderBy(c => c.Key))
+            // Every kept video, audio and subtitle track without a default mark gets an explicit "-default": without any
+            // disposition argument, ffmpeg marks the first track of a kind default when none of that kind is, so a film
+            // that played without subtitles would start with them on.
+            var changes = new SortedDictionary<int, bool>();
+            foreach (var index in notDefault ?? Enumerable.Empty<int>())
+                if (!removed.Contains(index)) changes[index] = false;
+            foreach (var change in setDefault ?? new Dictionary<int, bool>()) changes[change.Key] = change.Value;
+            foreach (var change in changes)
             {
                 args.Add("-disposition:" + OutputIndex(change.Key, removed));
                 args.Add(change.Value ? "+default" : "-default");

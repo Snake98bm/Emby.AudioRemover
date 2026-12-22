@@ -458,7 +458,8 @@ define([], function () {
                     table.appendChild(h('tr', {}, [
                         h('td', {}, [box]),
                         h('td', {}, [h('div', { class: 'sr-file', text: item.File }), h('div', { class: 'sr-folder', text: item.Folder }),
-                            item.Missing ? h('div', { class: 'sr-folder', text: 'Backup missing — will be skipped.' }) : null]
+                            item.Missing ? h('div', { class: 'sr-folder', text: 'Backup missing — will be skipped.' }) : null,
+                            item.Newer ? h('div', { class: 'sr-folder', text: 'The file there now is a newer copy than the one AudioRemover changed. It is restored only when this line is the only one ticked, and the newer copy is then kept beside it (name ends in .audioremover-newer).' }) : null]
                             .concat((item.Changes || []).map(function (line) { return h('div', { class: 'sr-change', text: line }); }))
                             .concat(item.ChangesNote ? [h('div', { class: 'sr-change sr-unrecorded', text: item.ChangesNote })] : [])),
                         h('td', { text: item.Made })

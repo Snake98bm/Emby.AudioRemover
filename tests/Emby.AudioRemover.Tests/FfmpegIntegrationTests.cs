@@ -170,6 +170,41 @@ public sealed class FfmpegIntegrationTests : IDisposable
         return output;
     }
 
+    // Review row 37: without any disposition argument ffmpeg marks the first subtitle track default when none is.
+    [Fact]
+    public async Task A_rewrite_leaves_subtitles_without_a_default_mark_unmarked()
+    {
+        RequireFfmpeg();
+        var ct = TestContext.Current.CancellationToken;
+        var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=3:size=160x120:rate=10" };
+        for (var i = 0; i < 2; i++) args.AddRange(new[] { "-f", "lavfi", "-i", $"sine=frequency={300 + i * 100}:duration=3" });
+        for (var i = 0; i < 2; i++)
+        {
+            var srt = Path.Combine(_dir, $"sub{i}.srt");
+            File.WriteAllText(srt, "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n");
+            args.AddRange(new[] { "-i", srt });
+        }
+        args.AddRange(new[] { "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-c:v", "mpeg4", "-c:a", "aac", "-c:s", "srt",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fre",
+            "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:s:0", "0", "-disposition:s:1", "0" });
+        var video = Path.Combine(_dir, "No Default Subtitles.mkv");
+        args.Add(video);
+        var made = await _runner.RunFfmpeg(args, ct);
+        Assert.True(made.Success, made.StdErr);
+        var before = await Probe(video);
+        Assert.DoesNotContain(before.streams, s => s.codec_type == "subtitle" && s.Disposition("default"));
+
+        var temp = video + ".audioremover-tmp";
+        var remux = await _runner.RunFfmpeg(FfmpegArgs.Remux(video, temp, "matroska", new[] { 2 }, notDefault: before.NotDefault()), ct);
+        Assert.True(remux.Success, remux.StdErr);
+
+        var after = await Probe(temp);
+        Assert.Equal(1, after.Count("audio"));
+        Assert.Equal(2, after.Count("subtitle"));
+        Assert.DoesNotContain(after.streams, s => s.codec_type == "subtitle" && s.Disposition("default"));
+        Assert.Contains(after.streams, s => s.codec_type == "audio" && s.Disposition("default"));
+    }
+
     // Godzilla: King of the Monsters (Dec 2026): the removed Italian track ran ~10 s past the picture and English audio.
     [Theory]
     [InlineData("Long Foreign Track.mkv", "matroska")]
