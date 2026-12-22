@@ -63,13 +63,12 @@ namespace Emby.AudioRemover.ScheduledTasks
             {
                 if (!TaskGate.TryEnter())
                 {
-                    const string busy = "another AudioRemover task (restore) is running - try again when it has finished";
-                    // Hand the new videos back, so the next run still gets to them.
-                    Plugin.Instance.NewVideos.AddRange(newVideos);
+                    const string busy = "another AudioRemover task (restore or clean-up) is running - try again when it has finished";
+                    // Hand the new videos back to the watcher: they get their own run once the gate is free.
+                    if (newVideos != null) NewVideoWatcher.Requeue(newVideos);
                     runLog.Summary("AudioRemover: {0}", busy);
-                    var state = _store.Load();
-                    state.LastRun = new RunSummary { FinishedUtc = DateTime.UtcNow, Problem = busy, LogFile = runLog.FileName };
-                    _store.Save(state);
+                    // One locked load-change-save: the task holding the gate may be saving the record at this moment.
+                    _store.Update(state => state.LastRun = new RunSummary { FinishedUtc = DateTime.UtcNow, Problem = busy, LogFile = runLog.FileName });
                     return;
                 }
 
@@ -97,7 +96,12 @@ namespace Emby.AudioRemover.ScheduledTasks
             // One pre-built string: values such as paths may contain braces.
             _log.Info("AudioRemover settings for this run:\n    " + string.Join("\n    ", options.DescribeSettings(LibraryNames())));
 
-            var problem = Validate(options);
+            if (StateStore.LastFallback != null)
+            {
+                _log.Warn("AudioRemover: " + StateStore.LastFallback);
+                StateStore.LastFallback = null;
+            }
+            var problem = Validate(options, LibraryFolders(_libraryManager, options));
             if (problem != null)
             {
                 _log.Error("AudioRemover: {0}. Fix it under Plugins → AudioRemover.", problem);
@@ -110,16 +114,24 @@ namespace Emby.AudioRemover.ScheduledTasks
             var state = _store.Load();
             if (state.InProgress != null)
             {
-                if (Leftovers.PutBackOriginal(state.InProgress)) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
+                if (Leftovers.PutBackOriginal(state.InProgress, b => state.Backups.Any(e => string.Equals(e.BackupPath, b, StringComparison.OrdinalIgnoreCase)))) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
                 foreach (var file in Leftovers.Clean(state.InProgress)) _log.Info("AudioRemover: deleted leftover {0} from an interrupted run", file);
                 state.InProgress = null;
                 _store.Save(state);
             }
 
-            // Also at the start: a run that is stopped or fails never reaches the clean-up at its end, and old backups
-            // then pile up for as long as no run finishes.
-            try { CleanOldBackups(options, state); }
-            catch (Exception ex) { _log.ErrorException("AudioRemover: cleaning up old backups failed", ex); }
+            if (options.BackupMode == BackupMode.BackupFolder && !options.DryRun)
+            {
+                var inFolder = state.Backups.Where(b => BackupPaths.IsInside(b.BackupPath ?? "", options.BackupFolder)).ToList();
+                var unmounted = BackupPaths.MarkerProblem(options.BackupFolder, inFolder.Count > 0 && !inFolder.Take(5).Any(b => File.Exists(b.BackupPath)));
+                if (unmounted != null)
+                {
+                    _log.Error("AudioRemover: {0}.", unmounted);
+                    state.LastRun = new RunSummary { FinishedUtc = DateTime.UtcNow, Problem = unmounted, LogFile = runLog.FileName };
+                    _store.Save(state);
+                    return;
+                }
+            }
 
             if (options.ReprocessAll && !options.DryRun)
             {
@@ -156,6 +168,11 @@ namespace Emby.AudioRemover.ScheduledTasks
             }
             _log.Info("AudioRemover: {0} video files to check", items.Count);
             FollowMovedVideos(history, items, options.DryRun);
+            // Also at the start: a run that is stopped or fails never reaches the clean-up at its end, and old backups
+            // then pile up for as long as no run finishes. After moved videos are followed, so their backups aren't
+            // taken for gone.
+            try { CleanOldBackups(options, state); }
+            catch (Exception ex) { _log.ErrorException("AudioRemover: cleaning up old backups failed", ex); }
 
             var counts = Enum.GetValues(typeof(Outcome)).Cast<Outcome>().ToDictionary(o => o, o => 0);
             var limit = LimitFor(options, newVideosOnly: newVideos != null);
@@ -211,7 +228,10 @@ namespace Emby.AudioRemover.ScheduledTasks
                 AlreadyDone = counts[Outcome.AlreadyDone],
                 Failed = counts[Outcome.Failed],
                 NoSpace = counts[Outcome.NoSpace],
-                LogFile = runLog.FileName
+                LogFile = runLog.FileName,
+                // Most videos failed and the share is gone now: say so instead of only counting failures.
+                Problem = counts[Outcome.Failed] >= 10 && counts[Outcome.Failed] * 2 >= items.Count
+                    ? Unreachable(LibraryFolders(_libraryManager, options)) : null
             };
             _store.Save(state);
 
@@ -264,12 +284,55 @@ namespace Emby.AudioRemover.ScheduledTasks
         /// <returns>How many videos a run may change; 0 is no limit. A run for new videos does all of them.</returns>
         internal static int LimitFor(PluginOptions options, bool newVideosOnly) => newVideosOnly ? 0 : options.MaxItemsPerRun;
 
-        private static string Validate(PluginOptions o)
+        internal static string Validate(PluginOptions o, IEnumerable<string> libraryFolders, Func<string, bool> folderExists = null)
         {
             if (string.IsNullOrWhiteSpace(o.Libraries)) return "no libraries selected";
+            var unreachable = Unreachable(libraryFolders, folderExists);
+            if (unreachable != null) return unreachable + ". Nothing was changed";
             if (PlannerSettings.ParseLanguages(o.KeepLanguages).Count == 0) return "no languages to keep - refusing to remove every audio track";
             if (o.BackupMode == BackupMode.BackupFolder && !Directory.Exists(o.BackupFolder)) return "backup folder '" + o.BackupFolder + "' does not exist";
+            if (o.BackupMode == BackupMode.BackupFolder) return BackupPaths.OverlapProblem(o.BackupFolder, libraryFolders);
             return null;
+        }
+
+        /// <summary>
+        /// A plain problem when none of the ticked libraries' folders can be opened (the media share is down or its
+        /// sign-in failed): without it a run shows a green "0 changed" or thousands of failed videos.
+        /// </summary>
+        internal static string Unreachable(IEnumerable<string> libraryFolders, Func<string, bool> folderExists = null)
+        {
+            var folders = (libraryFolders ?? Enumerable.Empty<string>()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+            if (folders.Count == 0) return null;
+            folderExists = folderExists ?? (f => { try { return Directory.Exists(f) && Directory.EnumerateFileSystemEntries(f).Any(); } catch { return false; } });
+            var missing = folders.Where(f => !folderExists(f)).ToList();
+            if (missing.Count < folders.Count) return null;
+            return "the library folder" + (missing.Count == 1 ? "" : "s") + " " + string.Join(", ", missing) +
+                   " could not be reached; check that the share is up and that Emby can sign in to it";
+        }
+
+        /// <summary>The ticked libraries' folders, each ending in a separator.</summary>
+        internal static List<string> LibraryFolders(ILibraryManager libraryManager, PluginOptions options)
+        {
+            var selected = new HashSet<string>((options.Libraries ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
+            return libraryManager.GetVirtualFolders().Where(f => selected.Contains(f.ItemId))
+                .SelectMany(f => f.Locations ?? Array.Empty<string>()).Select(WithTrailingSeparator).ToList();
+        }
+
+        /// <summary>
+        /// Follows videos moved or renamed on the share (see <see cref="MovedVideos.Reconnect"/>) for the restore task and
+        /// "Clean up old backup files", so a moved video's backup is neither forgotten nor offered for deletion. Saves the
+        /// state when something moved. Call while holding <see cref="TaskGate"/>.
+        /// </summary>
+        internal static List<MovedVideos.Move> FollowMoves(ILibraryManager libraryManager, PluginOptions options, AudioRemoverState state,
+            StateStore store, ILogger log)
+        {
+            var paths = FindVideos(libraryManager, options, null, log).Select(i => i.Path).ToList();
+            var moves = MovedVideos.Reconnect(state, paths, File.Exists, MovedVideos.StampOrNull);
+            if (moves.Count == 0) return moves;
+            store.Save(state);
+            log.Info($"AudioRemover: {moves.Count} video{(moves.Count == 1 ? "" : "s")} moved since an earlier run; their records and backups now follow them" +
+                     string.Concat(moves.Take(10).Select(m => $"\n    {m.From} -> {m.To}")) + (moves.Count > 10 ? $"\n    and {moves.Count - 10} more" : ""));
+            return moves;
         }
 
         // Stop on the settings page or in Scheduled Tasks. The last line of the log says where it got to.
@@ -319,16 +382,20 @@ namespace Emby.AudioRemover.ScheduledTasks
         }
 
         /// <param name="onlyThese">New videos only: still limited to the libraries and path filter.</param>
-        private List<BaseItem> FindVideos(PluginOptions options, ISet<string> onlyThese)
+        private List<BaseItem> FindVideos(PluginOptions options, ISet<string> onlyThese) => FindVideos(_libraryManager, options, onlyThese, _log);
+
+        internal static List<BaseItem> FindVideos(ILibraryManager libraryManager, PluginOptions options, ISet<string> onlyThese, ILogger log)
         {
-            var selected = new HashSet<string>(options.Libraries.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
-            var folders = _libraryManager.GetVirtualFolders().Where(f => selected.Contains(f.ItemId)).ToList();
+            var selected = new HashSet<string>((options.Libraries ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
+            var folders = libraryManager.GetVirtualFolders().Where(f => selected.Contains(f.ItemId)).ToList();
             // The settings list only has the libraries' ids; this names them. One pre-built string: paths may contain braces.
-            _log.Info("AudioRemover libraries: " + (folders.Count == 0 ? "none found"
+            log.Info("AudioRemover libraries: " + (folders.Count == 0 ? "none found"
                 : string.Join(", ", folders.Select(f => $"{f.Name} ({string.Join("; ", f.Locations ?? Array.Empty<string>())})"))));
-            return LibraryVideos(_libraryManager, folders)
+            return LibraryVideos(libraryManager, folders)
                 .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path))
                 .Where(i => PathFilter.Matches(i.Path, options.OnlyPathContains))
+                // Never a backup copy: a backup folder inside a library would otherwise be stripped again and again.
+                .Where(i => options.BackupMode != BackupMode.BackupFolder || !BackupPaths.IsInside(i.Path, options.BackupFolder))
                 // Before File.Exists, so a run for a few new videos doesn't touch every file on the share.
                 .Where(i => onlyThese == null || onlyThese.Contains(i.Path))
                 .Where(i => FfmpegArgs.MuxerFor(i.Path) != null && File.Exists(i.Path))
@@ -368,6 +435,11 @@ namespace Emby.AudioRemover.ScheduledTasks
             if (result.Deleted + result.Gone > 0) _store.Save(state);
         }
 
+        private static bool SafeExists(string path)
+        {
+            try { return File.Exists(path); } catch (Exception) { return false; }
+        }
+
         internal struct OldBackupResult
         {
             public int Deleted, Gone, Kept;
@@ -378,7 +450,7 @@ namespace Emby.AudioRemover.ScheduledTasks
         internal static List<BackupEntry> OldBackups(PluginOptions options, AudioRemoverState state, DateTime now) =>
             options.BackupRetentionDays <= 0
                 ? new List<BackupEntry>()
-                : state.Backups.Where(b => b.CreatedUtc < now.AddDays(-options.BackupRetentionDays)).ToList();
+                : state.Backups.Where(b => b.AgeFromUtc() < now.AddDays(-options.BackupRetentionDays)).ToList();
 
         /// <summary>
         /// Deletes the backups that are past their time. A backup only comes off the list when its file is really gone
@@ -392,6 +464,14 @@ namespace Emby.AudioRemover.ScheduledTasks
             foreach (var entry in OldBackups(options, state, now))
             {
                 if (only != null && !only(entry)) continue;
+                // The age rule on its own never deletes the only copy: a backup whose video is missing (a restore that
+                // failed half-way, a moved folder) stays until the owner ticks it on the clean-up list.
+                if (only == null && !SafeExists(entry.OriginalPath))
+                {
+                    result.Kept++;
+                    log.Info("AudioRemover: kept the old backup {0}: its video {1} isn't there", entry.BackupPath, entry.OriginalPath);
+                    continue;
+                }
                 long bytes = 0;
                 try { bytes = new FileInfo(entry.BackupPath).Length; } catch (Exception) { }
                 switch (BackupCleanup.Remove(entry.BackupPath, out var why))

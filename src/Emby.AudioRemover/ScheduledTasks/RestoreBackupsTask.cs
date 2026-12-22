@@ -21,8 +21,12 @@ namespace Emby.AudioRemover.ScheduledTasks
         private readonly StateStore _store;
         private ILogger _log;
 
-        public RestoreBackupsTask(ILibraryMonitor libraryMonitor, ILogManager logManager, IJsonSerializer json, IApplicationPaths appPaths)
+        private readonly ILibraryManager _libraryManager;
+
+        public RestoreBackupsTask(ILibraryMonitor libraryMonitor, ILogManager logManager, IJsonSerializer json, IApplicationPaths appPaths,
+            ILibraryManager libraryManager)
         {
+            _libraryManager = libraryManager;
             _libraryMonitor = libraryMonitor;
             _embyLog = logManager.GetLogger("AudioRemover");
             _log = _embyLog;
@@ -41,16 +45,18 @@ namespace Emby.AudioRemover.ScheduledTasks
         {
             using (var runLog = new RunLog(_logDirectory, "audioremover-restore", _embyLog))
             {
+                // Taken first: a start that is turned away drops the choice, so a later start never works from an old one.
+                var ticked = Plugin.Instance?.TakePendingRestore();
                 if (!TaskGate.TryEnter())
                 {
-                    runLog.Summary("AudioRemover: the remove task is running - try the restore again when it has finished");
+                    runLog.Summary("AudioRemover: another AudioRemover task is running - try the restore again when it has finished");
                     return Task.CompletedTask;
                 }
 
                 _log = runLog;
                 try
                 {
-                    Run(runLog, cancellationToken, progress);
+                    Run(runLog, cancellationToken, progress, ticked);
                 }
                 finally
                 {
@@ -91,7 +97,7 @@ namespace Emby.AudioRemover.ScheduledTasks
         /// <summary>
         /// The backup to put back for a chosen one. A file can have more than one backup from before 1.0.8 (the backup
         /// setting was changed in between): the oldest is the true original, the later ones are already changed copies.
-        /// A backup that is gone is forgotten; one that may only be out of reach (drive or share offline) is kept.
+        /// A backup that can't be found is skipped and stays on the list.
         /// </summary>
         private BackupEntry TrueOriginal(AudioRemoverState state, BackupEntry chosen)
         {
@@ -105,8 +111,10 @@ namespace Emby.AudioRemover.ScheduledTasks
                         entry.BackupPath, entry.OriginalPath);
                     return null;
                 }
-                _log.Warn("AudioRemover: backup {0} is missing, forgetting it", entry.BackupPath);
-                state.Backups.Remove(entry);
+                // Not forgotten here: the video may have moved with its backup. The clean-up forgets it.
+                _log.Warn("AudioRemover: backup {0} can't be found (the video's folder may have been renamed or moved). Nothing restored for {1}; it stays on the list.",
+                    entry.BackupPath, entry.OriginalPath);
+                return null;
             }
             return null;
         }
@@ -149,21 +157,24 @@ namespace Emby.AudioRemover.ScheduledTasks
             }
         }
 
-        private void Run(RunLog runLog, CancellationToken cancellationToken, IProgress<double> progress)
+        private void Run(RunLog runLog, CancellationToken cancellationToken, IProgress<double> progress, List<string> ticked)
         {
             var options = Plugin.Instance.Options;
             var filter = options.OnlyPathContains?.Trim();
             var state = _store.Load();
             if (state.InProgress != null)
             {
-                if (Leftovers.PutBackOriginal(state.InProgress)) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
+                if (Leftovers.PutBackOriginal(state.InProgress, b => state.Backups.Any(e => string.Equals(e.BackupPath, b, StringComparison.OrdinalIgnoreCase)))) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
                 foreach (var file in Leftovers.Clean(state.InProgress)) _log.Info("AudioRemover: deleted leftover {0} from an interrupted run", file);
                 state.InProgress = null;
                 _store.Save(state);
             }
 
+            // Videos whose folder was renamed or moved: their backups follow them first, so they are found.
+            try { RemoveAudioTask.FollowMoves(_libraryManager, options, state, _store, _log); }
+            catch (Exception ex) { _log.Warn("AudioRemover: couldn't follow moved videos: {0}", ex.Message); }
+
             // Started from the Restore button: exactly the backups left ticked there. From Scheduled Tasks: the path filter.
-            var ticked = Plugin.Instance?.TakePendingRestore();
             var entries = Choose(state.Backups, ticked, filter, out var leftOut);
             foreach (var left in leftOut)
                 _log.Info("AudioRemover: left the backup {0} alone: one backup per file is restored in a run, and {1} has another one chosen", left.BackupPath, left.OriginalPath);
@@ -200,9 +211,10 @@ namespace Emby.AudioRemover.ScheduledTasks
                 _store.Save(state);
                 try
                 {
-                    BackupManager.Restore(entry, setAside);
+                    var backupGone = BackupManager.Restore(entry, setAside);
                     if (setAside != null) _log.Warn("AudioRemover: the newer copy of {0} that was there is kept as {1}", entry.OriginalPath, setAside);
-                    state.Backups.Remove(entry);
+                    if (backupGone) state.Backups.Remove(entry);
+                    else _log.Warn("AudioRemover: {0} is restored, but its backup {1} couldn't be deleted (read-only or in use); it stays on the list", entry.OriginalPath, entry.BackupPath);
                     // Restored on purpose: later runs leave it alone, even after settings change.
                     state.MarkRestored(entry.OriginalPath);
                     restored++;

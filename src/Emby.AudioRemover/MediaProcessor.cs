@@ -283,7 +283,9 @@ namespace Emby.AudioRemover
             {
                 // Catches temp files from a remux that was cancelled or failed part-way.
                 foreach (var file in Leftovers.Clean(path)) _log.Debug("AudioRemover: deleted leftover {0}", file);
-                state.InProgress = null;
+                // The original couldn't be put back: the next run tries again.
+                if (File.Exists(path)) state.InProgress = null;
+                else _log.Error("AudioRemover: {0} is missing after a failed swap; the next run tries to put the original back", path);
                 store.Save(state);
             }
         }
@@ -487,13 +489,36 @@ namespace Emby.AudioRemover
             var temp = path + TempSuffix;
             TryDelete(temp);
             var beforeBytes = new FileInfo(path).Length;
-            var removed = plan.Remove.Select(s => s.index).ToList();
+            var removedAudio = plan.Remove.Select(s => s.index).ToList();
+            // Streams ffmpeg writes anew or can't copy into the same kind of file; to every index below they count as left out.
+            var leftOut = FfmpegArgs.LeftOutOfCopy(before, muxer);
+            var removed = removedAudio.Concat(leftOut).Distinct().ToList();
+            var attach = new List<FfmpegArgs.Attachment>();
             _libraryMonitor.ReportFileSystemChangeBeginning(path);
             try
             {
+                var keptAttachments = before.streams.Count(st => st.codec_type == "attachment");
+                foreach (var pic in before.streams.Where(st => leftOut.Contains(st.index) && st.IsAttachedPicture))
+                {
+                    var file = path + ".pic" + pic.index + TempSuffix;
+                    var got = await _runner.RunFfmpeg(FfmpegArgs.ExtractPicture(path, pic.index, file), ct, null, file, RewriteStall).ConfigureAwait(false);
+                    if (!got.Success || !File.Exists(file))
+                    {
+                        _lastFailure = $"couldn't keep its cover picture #{pic.index} (exit {got.ExitCode}: {got.StdErr})";
+                        _log.Error("AudioRemover: {0}: {1}. Original left unchanged.", path, _lastFailure);
+                        return false;
+                    }
+                    attach.Add(new FfmpegArgs.Attachment
+                    {
+                        StreamIndex = pic.index, File = file, TypeIndex = keptAttachments + attach.Count,
+                        MimeType = pic.Tag("mimetype") ?? (pic.codec_name == "png" ? "image/png" : "image/jpeg"),
+                        Name = pic.Tag("filename") ?? ("cover" + attach.Count + (pic.codec_name == "png" ? ".png" : ".jpg"))
+                    });
+                }
+                var fastStart = (muxer == "mp4" || muxer == "mov") && FfmpegArgs.IndexAtFront(path);
                 var result = await _runner.RunFfmpeg(
-                    FfmpegArgs.Remux(path, temp, muxer, removed, plan.DefaultChanges(), plan.StreamTitles(), plan.FileTitle, plan.LanguageChanges, before.NotDefault()),
-                    ct).ConfigureAwait(false);
+                    FfmpegArgs.Remux(path, temp, muxer, removed, plan.DefaultChanges(), plan.StreamTitles(), plan.FileTitle, plan.LanguageChanges, before.NotDefault(), attach, fastStart),
+                    ct, null, temp, RewriteStall).ConfigureAwait(false);
                 var failure = !result.Success ? $"exit {result.ExitCode}: {result.StdErr}" : OutputChecks.TruncationMessage(result.StdErr);
                 if (failure != null)
                 {
@@ -504,7 +529,22 @@ namespace Emby.AudioRemover
                 }
 
                 var after = await Probe(temp, ct).ConfigureAwait(false);
-                var problem = RemuxVerifier.Verify(before, after, plan.Remove.Count, beforeBytes, new FileInfo(temp).Length, removed)
+                // The kept picture and sound, in the original and in the new file.
+                var media = new HashSet<int>(before.streams.Where(st => !removed.Contains(st.index) &&
+                    ((st.codec_type == "video" && !st.IsAttachedPicture) || st.codec_type == "audio")).Select(st => st.index));
+                var newMedia = new HashSet<int>(media.Select(i => FfmpegArgs.OutputIndex(i, removed)));
+                bool? SameTailAt(double seconds)
+                {
+                    var o = Tail(path, media, seconds, ct);
+                    var n = Tail(temp, newMedia, seconds, ct);
+                    return RemuxVerifier.SameTail(o.Read, o.Last, n.Read, n.Last);
+                }
+                var problem = RemuxVerifier.Verify(before, after, plan.Remove.Count, beforeBytes, new FileInfo(temp).Length, removedAudio)
+                              ?? (after?.DurationSeconds is double newLength
+                                  ? CheckNewTail(temp, newMedia, newLength, () => SameTailAt(newLength), ct)
+                                  : null)
+                              ?? RemuxVerifier.CheckSideData(before, after, removed)
+                              ?? RemuxVerifier.CheckTracks(before, after, removedAudio)
                               ?? (plan.NewDefault != null
                                   ? RemuxVerifier.CheckDefault(after, RemuxVerifier.AudioPosition(before, plan.NewDefault.index, removed))
                                   : null);
@@ -533,8 +573,50 @@ namespace Emby.AudioRemover
             }
             finally
             {
+                foreach (var a in attach) TryDelete(a.File);
                 _libraryMonitor.ReportFileSystemChangeComplete(path, false);
             }
+        }
+
+        /// <summary>A rewrite whose new file hasn't grown for this long is stuck (hung share or file): stopped, the video failed.</summary>
+        internal static readonly TimeSpan RewriteStall = TimeSpan.FromMinutes(10);
+
+        private static readonly TimeSpan TailLimit = TimeSpan.FromMinutes(2);
+
+        /// <summary>The last video or audio packet near <paramref name="seconds"/>; Read is false when ffprobe couldn't say.</summary>
+        private (bool Read, double? Last) Tail(string file, ISet<int> media, double seconds, CancellationToken ct)
+        {
+            using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                limit.CancelAfter(TailLimit);
+                try
+                {
+                    var result = _runner.RunFfprobe(RemuxVerifier.PacketsFromArgs(file, seconds), limit.Token).GetAwaiter().GetResult();
+                    if (!result.Success || !string.IsNullOrWhiteSpace(result.StdErr)) return (false, null);
+                    return (true, RemuxVerifier.LastMediaPacket(result.StdOut, media));
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return (false, null); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) { return (false, null); }
+            }
+        }
+
+        /// <summary>The new file's picture and sound reach the length its header gives (see <see cref="RemuxVerifier.CheckNewFileWhole"/>).</summary>
+        private string CheckNewTail(string temp, ISet<int> newMedia, double newLength, Func<bool?> sameAsOriginal, CancellationToken ct)
+        {
+            var tail = Tail(temp, newMedia, newLength, ct);
+            return RemuxVerifier.CheckNewFileWhole(newLength, tail.Read, tail.Last, sameAsOriginal);
+        }
+
+        /// <summary>A probe for a comparison only: null when it fails.</summary>
+        private ProbeResult QuietProbe(string path)
+        {
+            try
+            {
+                var result = _runner.RunFfprobe(FfmpegArgs.Probe(path), CancellationToken.None).GetAwaiter().GetResult();
+                return result.Success ? _json.DeserializeFromString<ProbeResult>(result.StdOut) : null;
+            }
+            catch (Exception) { return null; }
         }
 
         private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state)
@@ -556,7 +638,16 @@ namespace Emby.AudioRemover
                 return false;
             }
 
-            if (result.Message != null) _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
+            if (result.Message != null)
+            {
+                // Once per run as a warning (it is usually the same for every video on a share); after that a debug line.
+                if (UnixPermissions.IsWarning(result.Message) && !_warnedPermissions)
+                {
+                    _warnedPermissions = true;
+                    _log.Warn("AudioRemover: {0}: {1}", path, result.Message);
+                }
+                else _log.Debug("AudioRemover: {0}: {1}", path, result.Message);
+            }
             _log.Info("AudioRemover: updated {0}{1}", path, result.BackupPath != null ? " (backup: " + result.BackupPath + ")" : " (no backup kept)");
             if (ChangesFolder != null)
                 RunLog.AppendChange(ChangesFolder, "changed " + DescribePlan(path, plan, false).Substring("AudioRemover ".Length) +
@@ -565,6 +656,8 @@ namespace Emby.AudioRemover
         }
 
         private static void TryDelete(string path) => BackupManager.TryDelete(path);
+
+        private bool _warnedPermissions;
 
         /// <summary>Why the current video's rewrite failed, for its failure record.</summary>
         private string _lastFailure;

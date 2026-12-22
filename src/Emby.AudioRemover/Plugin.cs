@@ -382,7 +382,9 @@ namespace Emby.AudioRemover
         internal (string Refusal, List<BackupEntry> Backups, List<BackupEntry> All) RestorePlan(string why = null)
         {
             var busy = _applicationHost.Resolve<ITaskManager>().ScheduledTasks
-                .Any(w => (w.ScheduledTask is RemoveAudioTask || w.ScheduledTask is RestoreBackupsTask) && w.State != TaskState.Idle);
+                .Any(w => (w.ScheduledTask is RemoveAudioTask || w.ScheduledTask is RestoreBackupsTask) && w.State != TaskState.Idle)
+                // Also "Clean up old backup files" and deleting backups: they hold the gate, and a restore would do nothing.
+                || TaskGate.IsBusy;
             var all = _state.Load().Backups;
             var backups = NewestFirst(Core.BackupReasons.Filter(all, why));
             var refusal = RestoreRefusal(busy, backups.Count);
@@ -633,7 +635,7 @@ namespace Emby.AudioRemover
         /// <summary>Starts looking (unless a look or delete is going) and says what is going on.</summary>
         internal CleanupView StartCleanupLook()
         {
-            _cleanup.Start("look", () => Saved(new CleanupOutcome { Plan = PlanCleanup(_state.Load(), Options) }));
+            _cleanup.Start("look", () => Saved(new CleanupOutcome { Plan = PlanCleanup(FollowedState(), Options) }));
             return CleanupState();
         }
 
@@ -728,6 +730,26 @@ namespace Emby.AudioRemover
             };
         }
 
+        /// <summary>
+        /// The state with moved or renamed videos followed (their backups would otherwise show as "On no list"). Only when
+        /// no other task is going; otherwise as saved.
+        /// </summary>
+        private AudioRemoverState FollowedState()
+        {
+            if (!TaskGate.TryEnter()) return _state.Load();
+            try { return FollowMoves(_state.Load()); }
+            finally { TaskGate.Exit(); }
+        }
+
+        /// <summary>Follows moved videos in <paramref name="state"/> (saved when something moved). Call while holding the gate.</summary>
+        private AudioRemoverState FollowMoves(AudioRemoverState state)
+        {
+            var log = _applicationHost.Resolve<ILogManager>().GetLogger("AudioRemover");
+            try { RemoveAudioTask.FollowMoves(_libraryManager, Options, state, _state, log); }
+            catch (Exception ex) { log.Warn("AudioRemover: couldn't follow moved videos: {0}", ex.Message); }
+            return state;
+        }
+
         /// <summary>What "Clean up old backup files" would delete: the listed backups past their time, and backup files
         /// in the libraries that are on no list (left behind by versions before 1.0.2).</summary>
         internal CleanupPlan PlanCleanup(AudioRemoverState state, PluginOptions options)
@@ -756,7 +778,7 @@ namespace Emby.AudioRemover
                 return new CleanupOutcome { Plan = PlanCleanup(_state.Load(), options), Note = "Nothing deleted: another AudioRemover task is going. Try again when it has finished. " };
             try
             {
-                var state = _state.Load();
+                var state = FollowMoves(_state.Load());
                 var plan = PlanCleanup(state, options);
                 if (plan.Key != key)
                     return new CleanupOutcome { Plan = plan, Note = "Nothing deleted: the backups changed since they were counted. " };
@@ -764,7 +786,7 @@ namespace Emby.AudioRemover
                 if (ticked != null && ticked.Count == 0)
                     return new CleanupOutcome { Plan = plan, Note = "Nothing deleted: no file was ticked. " };
                 var old = RemoveAudioTask.CleanOldBackups(options, state, log, DateTime.UtcNow,
-                    ticked == null ? (Func<BackupEntry, bool>)null : b => ticked.Contains(b.BackupPath));
+                    ticked == null ? (Func<BackupEntry, bool>)(b => true) : b => ticked.Contains(b.BackupPath));
                 _state.Save(state);
                 int deleted = 0, failed = 0;
                 long bytes = old.Bytes;

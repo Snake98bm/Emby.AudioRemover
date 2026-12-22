@@ -35,6 +35,18 @@ namespace Emby.AudioRemover
         /// </summary>
         internal static void RetryLater(IEnumerable<string> paths) => _instance?.Retry(paths);
 
+        /// <summary>
+        /// A run for new videos was refused (another AudioRemover task held the gate): they wait here again and get their
+        /// own run once it's free, instead of turning the next scheduled run into a run for them only.
+        /// </summary>
+        internal static void Requeue(IEnumerable<string> videos)
+        {
+            var watcher = _instance;
+            if (watcher == null) return;
+            foreach (var v in videos) watcher._waiting.Add(v);
+            watcher.StartTimer(WaitWhileBusy);
+        }
+
         private void Retry(IEnumerable<string> paths)
         {
             var now = DateTime.UtcNow;
@@ -107,7 +119,9 @@ namespace Emby.AudioRemover
             try
             {
                 var busy = _taskManager.ScheduledTasks
-                    .Any(w => (w.ScheduledTask is RemoveAudioTask || w.ScheduledTask is RestoreBackupsTask) && w.State != TaskState.Idle);
+                    .Any(w => (w.ScheduledTask is RemoveAudioTask || w.ScheduledTask is RestoreBackupsTask) && w.State != TaskState.Idle)
+                    // Also deleting backups and the clean-up: they hold the gate, and a run would be refused.
+                    || TaskGate.IsBusy;
                 if (busy)
                 {
                     StartTimer(WaitWhileBusy);

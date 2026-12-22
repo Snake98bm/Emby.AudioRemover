@@ -75,6 +75,7 @@ namespace Emby.AudioRemover.Core
             {
                 // The backup from an earlier run is still the original: it now undoes this run's changes too.
                 kept.Result = now;
+                kept.LastUsedUtc = DateTime.UtcNow;
                 if (kept.Changes != null) kept.Changes = kept.Changes.Concat(notes ?? new List<string>()).Distinct().ToList();
             }
         }

@@ -71,6 +71,98 @@ namespace Emby.AudioRemover.Core
                         .Where(d => d.HasValue).Max();
         }
 
+        /// <summary>
+        /// ffprobe arguments that list the packets from a little before <paramref name="newEndSeconds"/> (from the keyframe
+        /// before it) for a minute: "stream index,pts time" lines.
+        /// </summary>
+        public static IList<string> PacketsFromArgs(string input, double newEndSeconds) => new List<string>
+        {
+            "-v", "error", "-read_intervals",
+            Math.Max(0, newEndSeconds - 2 * DurationToleranceSeconds).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "%+60",
+            "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", input
+        };
+
+        /// <summary>The last video or audio packet time in <see cref="PacketsFromArgs"/>' output; no packets gives null.</summary>
+        public static double? LastMediaPacket(string csv, ISet<int> mediaIndexes)
+        {
+            double? last = null;
+            foreach (var line in (csv ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = line.Split(',');
+                if (parts.Length < 2 || !int.TryParse(parts[0], out var index) || !mediaIndexes.Contains(index)) continue;
+                if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var t)) continue;
+                if (last == null || t > last) last = t;
+            }
+            return last;
+        }
+
+        /// <summary>
+        /// Whether the original and the new file end alike near one point: both have no video or audio there (a subtitle
+        /// that is kept runs on past the picture in both), or their last such packets are within the tolerance. Null when
+        /// either couldn't be read.
+        /// </summary>
+        public static bool? SameTail(bool originalRead, double? originalLast, bool newRead, double? newLast)
+        {
+            if (!originalRead || !newRead) return null;
+            if (originalLast == null && newLast == null) return true;
+            if (originalLast == null || newLast == null) return false;
+            return Math.Abs(originalLast.Value - newLast.Value) <= DurationToleranceSeconds;
+        }
+
+        /// <summary>
+        /// A problem when the new file's picture and sound don't reach the length its header gives (a read from the share
+        /// failed while it was written and the header was written first) and the original doesn't end that way too.
+        /// </summary>
+        public static string CheckNewFileWhole(double? newLength, bool newRead, double? newLast, Func<bool?> sameAsOriginal)
+        {
+            if (!newLength.HasValue) return null;
+            if (!newRead) return "the end of the new file couldn't be read";
+            if (newLast.HasValue && Math.Abs(newLast.Value - newLength.Value) <= DurationToleranceSeconds) return null;
+            return sameAsOriginal?.Invoke() == true
+                ? null
+                : $"the new file's picture and sound stop before its end ({(newLast.HasValue ? newLast.Value.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "s" : "none near the end")} of {newLength.Value.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)}s); a read may have failed while it was written";
+        }
+
+        /// <summary>Kinds of side data (Dolby Vision's "DOVI configuration record") a rewrite must keep on a video track.</summary>
+        public static readonly string[] KeptSideData = { "DOVI configuration record" };
+
+        /// <returns>A problem when a video track of the original carries side data in <see cref="KeptSideData"/> that the new file lost.</returns>
+        public static string CheckSideData(ProbeResult before, ProbeResult after, IEnumerable<int> removedIndexes)
+        {
+            var removed = (removedIndexes ?? Enumerable.Empty<int>()).ToList();
+            foreach (var stream in before.streams.Where(s => s.codec_type == "video"))
+            {
+                foreach (var kind in KeptSideData.Where(stream.HasSideData))
+                {
+                    var outIndex = FfmpegArgs.OutputIndex(stream.index, removed);
+                    var now = after.streams.FirstOrDefault(s => s.index == outIndex);
+                    if (now == null || !now.HasSideData(kind))
+                        return $"the picture track #{outIndex} lost its {kind} (Dolby Vision)";
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Compares every kept track of the original with the new file, in kind and codec, the cover-picture mark, and the
+        /// number of data tracks, so a cover turned into a picture track or an extra junk track is noticed. Tracks ffmpeg
+        /// writes anew (MP4 chapter text, timecode) count as data tracks on both sides.
+        /// </summary>
+        public static string CheckTracks(ProbeResult before, ProbeResult after, IEnumerable<int> removedIndexes)
+        {
+            var removed = new HashSet<int>(removedIndexes ?? Enumerable.Empty<int>());
+            string Key(ProbeStream s) => $"{s.codec_type}/{(s.codec_type == "data" ? "data" : s.codec_name)}{(s.IsAttachedPicture ? " (cover picture)" : "")}";
+            var was = before.streams.Where(s => !removed.Contains(s.index)).Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            var now = after.streams.Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            if (was.SequenceEqual(now)) return null;
+            var gone = was.ToList();
+            foreach (var k in now) gone.Remove(k);
+            var added = now.ToList();
+            foreach (var k in was) added.Remove(k);
+            return "the tracks changed beyond the subtitles" + (gone.Count > 0 ? "; lost: " + string.Join(", ", gone) : "") +
+                   (added.Count > 0 ? "; new: " + string.Join(", ", added) : "");
+        }
+
         private static bool IsType(ProbeStream s, string type) => string.Equals(s.codec_type, type, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
