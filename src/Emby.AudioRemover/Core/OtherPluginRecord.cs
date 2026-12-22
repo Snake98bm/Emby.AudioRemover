@@ -53,7 +53,13 @@ namespace Emby.AudioRemover.Core
         }
 
         // Read again when the file changed: the other plugin may save it while a run here is going.
+        // One caller at a time: several videos may be worked on side by side.
         private List<SavedBackup> Backups()
+        {
+            lock (_read) return ReadBackups();
+        }
+
+        private List<SavedBackup> ReadBackups()
         {
             var version = _version();
             if (version == null) return new List<SavedBackup>();
