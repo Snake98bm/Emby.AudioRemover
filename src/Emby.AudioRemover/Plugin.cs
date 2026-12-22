@@ -45,6 +45,7 @@ namespace Emby.AudioRemover
             // Run logs of 1.0.6 and older sit in Emby's log folder, where Emby's own clean-up deletes them after a few days.
             MediaProcessor.ChangesFolder = _logDirectory;
             try { RunLog.MoveOldLogs(applicationHost.Resolve<IApplicationPaths>().LogDirectoryPath, _logDirectory); } catch (Exception) { }
+            OtherPlugin = new OtherPluginRecord(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             _state = new StateStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             Whisper = new WhisperInstall(Path.Combine(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "AudioRemover-whisper"));
             SuggestionStore = new SuggestionStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
@@ -848,6 +849,16 @@ namespace Emby.AudioRemover
             {
                 return new StatusItem("Status", "Status unavailable: " + ex.Message, ItemStatus.Unknown);
             }
+        }
+
+        /// <summary>SubTools' list of backups, to tell its changes from a new copy.</summary>
+        internal OtherPluginRecord OtherPlugin { get; }
+
+        /// <summary>The videos skipped after failures, for the settings page.</summary>
+        internal List<string> GivenUpLines()
+        {
+            try { return RunStatus.GivenUpLines(_state.Load().GivenUpVideos(MovedVideos.StampOrNull)); }
+            catch (Exception ex) { return new List<string> { "List unavailable: " + ex.Message }; }
         }
 
         internal string BackupCountText()

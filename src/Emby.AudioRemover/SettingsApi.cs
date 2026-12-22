@@ -224,6 +224,9 @@ namespace Emby.AudioRemover
         public string DefaultTitleAds { get; set; }
         public SuggestionsDto Suggestions { get; set; }
         public string BackupCount { get; set; }
+
+        /// <summary>The videos skipped after failures, each with its last error.</summary>
+        public List<string> GivenUp { get; set; }
         public List<string> Logs { get; set; }
     }
 
@@ -338,6 +341,7 @@ namespace Emby.AudioRemover
                 DefaultTitleAds = TitleCleaner.DefaultList,
                 Suggestions = Suggestions(plugin, options),
                 BackupCount = plugin.BackupCountText(),
+                GivenUp = plugin.GivenUpLines(),
                 Logs = SafeLogList()
             };
         }
@@ -455,7 +459,7 @@ namespace Emby.AudioRemover
                     Missing = !File.Exists(b.BackupPath),
                     Changes = b.Changes ?? new List<string>(),
                     ChangesNote = b.Changes == null ? "Changes weren't recorded (backup made before 1.0.1)" : null,
-                    Newer = !ScheduledTasks.RestoreBackupsTask.IsOurs(all, b)
+                    Newer = !ScheduledTasks.RestoreBackupsTask.IsOurs(all, b, Plugin.OtherPlugin)
                 }).ToList()
             };
         }

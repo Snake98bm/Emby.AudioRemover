@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Emby.AudioRemover.Core;
 using Emby.Web.GenericEdit.Elements;
 using MediaBrowser.Model.Tasks;
@@ -48,8 +50,22 @@ namespace Emby.AudioRemover
                 : $"{lastRun.Changed} changed";
             var text = $"Last run {When(lastRun.FinishedUtc)}{(lastRun.DryRun ? " (test mode)" : "")}: {counts}, " +
                        $"{lastRun.NothingToDo + lastRun.AlreadyDone} already fine, {lastRun.Failed} failed" +
-                       (lastRun.NoSpace > 0 ? $", {lastRun.NoSpace} left unchanged: not enough free disk space" : "") + $". Log: {lastRun.LogFile}";
-            return new StatusItem(Caption, text, lastRun.Failed > 0 || lastRun.NoSpace > 0 ? ItemStatus.Warning : ItemStatus.Succeeded);
+                       (lastRun.NoSpace > 0 ? $", {lastRun.NoSpace} left unchanged: not enough free disk space" : "") +
+                       (lastRun.GivenUp > 0 ? $", {lastRun.GivenUp} skipped after failures (listed below)" : "") +
+                       (lastRun.Later > 0 ? $", {lastRun.Later} left for a later run" + Waiting(lastRun) : "") + $". Log: {lastRun.LogFile}";
+            return new StatusItem(Caption, text, lastRun.Failed > 0 || lastRun.NoSpace > 0 || lastRun.GivenUp > 0 || lastRun.Later > 0 ? ItemStatus.Warning : ItemStatus.Succeeded);
+        }
+
+        private static string Waiting(RunSummary run) =>
+            run.WaitingForSubTools == 0 ? "" : run.WaitingForSubTools == run.Later ? " (waiting for SubTools)" : $" ({run.WaitingForSubTools} waiting for SubTools)";
+
+        /// <summary>The videos skipped after failures, each with its last error, for the list under the status; empty when there are none.</summary>
+        public static List<string> GivenUpLines(IList<KeyValuePair<string, FailureRecord>> videos, int most = 100)
+        {
+            var lines = videos.Take(most).Select(v => v.Key + ": " + (string.IsNullOrEmpty(v.Value.LastError) ? "no error was noted" : v.Value.LastError) +
+                                                      " (" + v.Value.LastFailureUtc.ToLocalTime().ToString("d MMM yyyy") + ")").ToList();
+            if (videos.Count > most) lines.Add($"... and {videos.Count - most} more");
+            return lines;
         }
 
         private static string When(DateTime utc) => utc.ToLocalTime().ToString("d MMM HH:mm");

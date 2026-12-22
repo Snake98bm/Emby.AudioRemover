@@ -44,7 +44,8 @@ namespace Emby.AudioRemover.ScheduledTasks
             _newProcessor = log => new MediaProcessor(runner, libraryMonitor, providerManager, fileSystem, json, log, Plugin.Instance?.Whisper,
                 l => new HashMatchedSubtitles(subtitleManager, hashes, l, "AudioRemover"),
                 SubRemoverSettings.Read(appPaths.PluginConfigurationsPath, json),
-                () => SubRemoverChecks.Read(appPaths.PluginConfigurationsPath, json));
+                () => SubRemoverChecks.Read(appPaths.PluginConfigurationsPath, json),
+                new OtherPluginRecord(appPaths.PluginConfigurationsPath, json));
         }
 
         public string Name => "Remove foreign audio tracks";
@@ -218,6 +219,10 @@ namespace Emby.AudioRemover.ScheduledTasks
 
             CleanOldBackups(options, state);
 
+            // Long waited for and long done: forgotten, so the list doesn't grow for ever.
+            foreach (var old in state.WaitingSince.Where(w => DateTime.UtcNow - w.Value > TimeSpan.FromDays(90)).Select(w => w.Key).ToList())
+                state.WaitingSince.Remove(old);
+
             state.LastRun = new RunSummary
             {
                 FinishedUtc = DateTime.UtcNow,
@@ -228,6 +233,9 @@ namespace Emby.AudioRemover.ScheduledTasks
                 AlreadyDone = counts[Outcome.AlreadyDone],
                 Failed = counts[Outcome.Failed],
                 NoSpace = counts[Outcome.NoSpace],
+                GivenUp = counts[Outcome.GivenUp],
+                Later = counts[Outcome.Later],
+                WaitingForSubTools = processor.WaitingForSubRemover.Count,
                 LogFile = runLog.FileName,
                 // Most videos failed and the share is gone now: say so instead of only counting failures.
                 Problem = counts[Outcome.Failed] >= 10 && counts[Outcome.Failed] * 2 >= items.Count
@@ -236,8 +244,9 @@ namespace Emby.AudioRemover.ScheduledTasks
             _store.Save(state);
 
             progress.Report(100);
-            runLog.Summary("AudioRemover finished: {0} changed, {1} would change (test mode), {2} nothing to do, {3} already done, {4} failed. Details: {5}",
-                counts[Outcome.Changed], counts[Outcome.WouldChange], counts[Outcome.NothingToDo], counts[Outcome.AlreadyDone], counts[Outcome.Failed], runLog.FileName);
+            runLog.Summary("AudioRemover finished: {0} changed, {1} would change (test mode), {2} nothing to do, {3} already done, {4} failed, {5} skipped after failures, {6} left for a later run. Details: {7}",
+                counts[Outcome.Changed], counts[Outcome.WouldChange], counts[Outcome.NothingToDo], counts[Outcome.AlreadyDone], counts[Outcome.Failed],
+                counts[Outcome.GivenUp], counts[Outcome.Later], runLog.FileName);
             if (counts[Outcome.NoSpace] > 0)
                 runLog.Summary("AudioRemover: {0} video{1} left unchanged because there wasn't enough free disk space to rewrite {2}. Free some space; the next run tries again.",
                     counts[Outcome.NoSpace], counts[Outcome.NoSpace] == 1 ? " was" : "s were", counts[Outcome.NoSpace] == 1 ? "it" : "them");

@@ -37,6 +37,12 @@ namespace Emby.AudioRemover.Core
         public FileStamp Result { get; set; }
 
         /// <summary>
+        /// Size and date of the files its rewrites started from, newest last. SubTools looks here to tell a video changed by
+        /// AudioRemover from a new copy. Null for backups made before 1.2.
+        /// </summary>
+        public List<FileStamp> StartedFrom { get; set; }
+
+        /// <summary>
         /// The backup of an earlier file with this name: the file was replaced by a new copy since. Kept and listed, but
         /// never taken for the new file's original, and only restored when it is ticked on its own.
         /// </summary>
@@ -80,6 +86,16 @@ namespace Emby.AudioRemover.Core
 
         /// <summary>Videos left unchanged because the disk didn't have room to rewrite them.</summary>
         public int NoSpace { get; set; }
+
+        /// <summary>Videos left alone because their rewrite failed too often.</summary>
+        public int GivenUp { get; set; }
+
+        /// <summary>Videos left for a later run: waiting for SubTools, or for something that wasn't working.</summary>
+        public int Later { get; set; }
+
+        /// <summary>How many of <see cref="Later"/> wait for SubTools to check them first.</summary>
+        public int WaitingForSubTools { get; set; }
+
         public string LogFile { get; set; }
 
         /// <summary>Set when the run stopped before checking any videos, e.g. no libraries selected.</summary>
@@ -125,6 +141,26 @@ namespace Emby.AudioRemover.Core
         /// <summary>Videos put back by the restore task. They are left alone until "Re-check every video" is used.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 
+        /// <summary>
+        /// Since when a video has waited for SubTools to check it. After <see cref="LongestWaitDays"/> days it is done
+        /// without: SubTools may be in test mode or not cover its library, and would never get to it.
+        /// </summary>
+        public Dictionary<string, DateTime> WaitingSince { get; set; } = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        public const int LongestWaitDays = 14;
+
+        /// <returns>false when the video has waited long enough.</returns>
+        public bool KeepWaiting(string path, DateTime nowUtc)
+        {
+            if (!WaitingSince.TryGetValue(path, out var since)) WaitingSince[path] = since = nowUtc;
+            return nowUtc - since < TimeSpan.FromDays(LongestWaitDays);
+        }
+
+        /// <summary>The videos left alone after too many failures, unchanged since, with why; newest first.</summary>
+        public List<KeyValuePair<string, FailureRecord>> GivenUpVideos(Func<string, FileStamp> stampOf) =>
+            Failures.Where(f => f.Value != null && f.Value.Count >= MaxFailures && stampOf(f.Key) is FileStamp now && GaveUpOn(f.Key, now, out _))
+                .OrderByDescending(f => f.Value.LastFailureUtc).ToList();
+
         /// <summary>The video being changed right now, so leftovers can be cleaned up if Emby stops mid-way.</summary>
         public string InProgress { get; set; }
 
@@ -166,9 +202,10 @@ namespace Emby.AudioRemover.Core
                 SettingsSignature = SettingsSignature,
                 Processed = new Dictionary<string, FileStamp>(Processed, StringComparer.OrdinalIgnoreCase),
                 Restored = new List<string>(Restored),
+                WaitingSince = new Dictionary<string, DateTime>(WaitingSince, StringComparer.OrdinalIgnoreCase),
                 Failures = new Dictionary<string, FailureRecord>(Failures, StringComparer.OrdinalIgnoreCase),
                 // Copies: a test run may point them at moved videos, and that mustn't reach the real list.
-                Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc, Changes = b.Changes, Result = b.Result, Superseded = b.Superseded, LastUsedUtc = b.LastUsedUtc }).ToList()
+                Backups = Backups.Select(b => new BackupEntry { OriginalPath = b.OriginalPath, BackupPath = b.BackupPath, CreatedUtc = b.CreatedUtc, Changes = b.Changes, Result = b.Result, StartedFrom = b.StartedFrom, Superseded = b.Superseded, LastUsedUtc = b.LastUsedUtc }).ToList()
             };
             if (recheckEverything) copy.ForgetEverything();
             copy.ApplySettingsSignature(signature);

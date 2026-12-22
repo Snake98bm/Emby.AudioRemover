@@ -198,6 +198,12 @@ namespace Emby.AudioRemover
         [MaxValue(3650)]
         public int BackupRetentionDays { get; set; }
 
+        [DisplayName("Keep this much free space (GB)")]
+        [Description("A video is only rewritten when at least this much stays free afterwards, where the video is and in the backup folder. Otherwise it's left for a later run. 0: only the room the change itself needs.")]
+        [MinValue(0)]
+        [MaxValue(100000)]
+        public int KeepFreeGb { get; set; } = 100;
+
         [DisplayName("Max videos to change per run")]
         [Description("0 = no limit. Use 1–5 while testing.")]
         [MinValue(0)]
@@ -213,7 +219,7 @@ namespace Emby.AudioRemover
         public bool ProcessNewVideos { get; set; }
 
         [DisplayName("Wait until SubRemover has checked a video")]
-        [Description("Leaves a video unchanged until SubRemover has been through it, so SubRemover can first download subtitles that match the original file (hash-matched). No effect without SubRemover.")]
+        [Description("Leaves a video unchanged until SubRemover has been through it, so SubRemover can first download subtitles that match the original file (hash-matched). A video SubRemover hasn't checked after 14 days is done without it. No effect without SubRemover.")]
         public bool WaitForSubRemover { get; set; }
 
         [DisplayName("Install updates automatically")]

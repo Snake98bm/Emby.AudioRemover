@@ -38,7 +38,8 @@ namespace Emby.AudioRemover
                 "this, AudioRemover does that look-up itself when it gets to a video first, the same way SubRemover does: a match " +
                 "named for another title is skipped, and a download whose text isn't really that language (or is machine-translated) " +
                 "is deleted and the next match tried. Test mode only logs which videos would wait. " +
-                "No effect when SubRemover isn't installed."),
+                "A video SubRemover still hasn't checked after 14 days (it is in test mode, or doesn't cover that library) is done " +
+                "without waiting. The status line says how many videos wait. No effect when SubRemover isn't installed."),
             (SettingsTabId.Run, "Process new videos as they're added",
                 "When Emby adds a video (real-time monitoring or a library scan), AudioRemover checks it with these same settings, " +
                 "Test mode included. It waits until no new video has come in for 3 minutes, so a whole season is one run with one log. " +
@@ -247,6 +248,10 @@ namespace Emby.AudioRemover
                 "'Clean up old backup files' does this now and also finds backup files in the libraries that are on no list " +
                 "(left behind by versions before 1.0.2); it counts first and deletes only after you confirm. A left-behind " +
                 "backup whose video is missing is never deleted: it may be the only copy."),
+            (SettingsTabId.Backups, "Keep this much free space (GB)",
+                "Each changed video keeps a full-size backup, so free space goes down with every run. A video is only changed when at " +
+                "least this much stays free afterwards, where the video is and in the backup folder; otherwise it's left for a later " +
+                "run and the status line says so. The same setting as in SubRemover. 0: only the room the change itself needs."),
             (SettingsTabId.Backups, "Restore originals from backups",
                 "Lists every video that has a backup, newest first, with nothing selected. Select the ones to restore, then click 'Yes, " +
                 "restore...': each one is replaced by its original, undoing what AudioRemover changed. " +

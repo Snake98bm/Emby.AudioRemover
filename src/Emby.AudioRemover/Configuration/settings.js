@@ -254,7 +254,18 @@ define([], function () {
                     h('button', { type: 'button', class: 'sr-btn', text: '■ Stop', onclick: stopRun }),
                     h('span', { class: 'sr-muted', text: 'Saves your settings, then starts a run. Stop leaves the video being changed as it was. Scheduled runs: Scheduled Tasks → AudioRemover.' })
                 ]),
-                box
+                box,
+                givenUpList()
+            ]);
+        }
+
+        // The videos skipped after failures, with why; folded, as the list can be long.
+        function givenUpList() {
+            var lines = page.GivenUp || [];
+            if (!lines.length) return null;
+            return h('details', { class: 'sr-help' }, [
+                h('summary', { text: 'Videos skipped after failures (tried again when the file or the settings change, or with \'Re-check every video\')' }),
+                h('ul', {}, lines.map(function (l) { return h('li', { text: l }); }))
             ]);
         }
 

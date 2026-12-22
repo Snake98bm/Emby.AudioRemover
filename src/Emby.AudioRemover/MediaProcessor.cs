@@ -24,7 +24,13 @@ namespace Emby.AudioRemover
         Failed,
 
         /// <summary>Left alone for now: not enough free disk space to rewrite it. Not a failure of the video.</summary>
-        NoSpace
+        NoSpace,
+
+        /// <summary>Left alone: its rewrite failed too often. Tried again when the file or the settings change.</summary>
+        GivenUp,
+
+        /// <summary>Not decided yet: it waits for SubTools, or for something that isn't working right now.</summary>
+        Later
     }
 
     public class MediaProcessor
@@ -53,6 +59,7 @@ namespace Emby.AudioRemover
         private readonly HashMatchedSubtitles _hashSubtitles;
         private readonly SubRemoverSettings _subRemoverSettings;
         private readonly Lazy<SubRemoverChecks> _subRemoverChecks;
+        private readonly OtherPluginRecord _otherPlugin;
         private bool _checksLogged;
 
         /// <summary>Videos left for later by "Wait until SubRemover has checked a video" (or that would be, in test mode).</summary>
@@ -62,8 +69,9 @@ namespace Emby.AudioRemover
         public MediaProcessor(FfmpegRunner runner, ILibraryMonitor libraryMonitor, IProviderManager providerManager,
             IFileSystem fileSystem, IJsonSerializer json, ILogger log, WhisperInstall whisper = null,
             Func<ILogger, HashMatchedSubtitles> hashSubtitles = null, SubRemoverSettings subRemoverSettings = null,
-            Func<SubRemoverChecks> subRemoverChecks = null)
+            Func<SubRemoverChecks> subRemoverChecks = null, OtherPluginRecord otherPlugin = null)
         {
+            _otherPlugin = otherPlugin;
             _hashSubtitles = hashSubtitles?.Invoke(log);
             _subRemoverSettings = subRemoverSettings;
             _subRemoverChecks = subRemoverChecks == null ? null : new Lazy<SubRemoverChecks>(subRemoverChecks);
@@ -157,9 +165,9 @@ namespace Emby.AudioRemover
                           ")" +
                           (string.IsNullOrEmpty(failed.LastError) ? "" : ": " + failed.LastError) +
                           ". It is tried again when the file changes, the settings change or 'Re-check every video' is used.");
-                return Outcome.NothingToDo;
+                return Outcome.GivenUp;
             }
-            if (MustWaitForSubRemover(path, options, state)) return Outcome.NothingToDo;
+            if (MustWaitForSubRemover(path, options, state)) return Outcome.Later;
 
             var before = await Probe(path, ct).ConfigureAwait(false);
             if (before == null) return Outcome.Failed;
@@ -173,7 +181,7 @@ namespace Emby.AudioRemover
                 // It can't act on what it couldn't hear. Rather than decide by the tags it doubts (and save that as done),
                 // the video waits for a run where Whisper works.
                 _log.Info("AudioRemover: " + path + ": left for a later run - it needs listening, and Whisper isn't working (see the warning above)");
-                return Outcome.NothingToDo;
+                return Outcome.Later;
             }
 
             var plan = AudioPlanner.Plan(before, Settings(options), path);
@@ -186,7 +194,7 @@ namespace Emby.AudioRemover
                 if (lone.Heard == null && !await ListenTo(path, before, new List<ProbeStream> { lone }, options, ct).ConfigureAwait(false))
                 {
                     _log.Info("AudioRemover: " + path + ": left for a later run - its lone track needs listening, and Whisper isn't working (see the warning above)");
-                    return Outcome.NothingToDo;
+                    return Outcome.Later;
                 }
                 AudioPlanner.Retag(plan, lone);
             }
@@ -218,7 +226,7 @@ namespace Emby.AudioRemover
             {
                 _log.Info("AudioRemover: " + path + ": left for a later run - SubRemover's settings couldn't be read, so it isn't known " +
                           "whether hash-matched subtitles should be downloaded first");
-                return Outcome.NothingToDo;
+                return Outcome.Later;
             }
             if (_hashSubtitles != null && _subRemoverSettings?.DownloadsHashMatched == true && IsOriginal(path, state)
                 && !_hashSubtitles.AlreadyChecked(path))
@@ -227,7 +235,7 @@ namespace Emby.AudioRemover
                     before.streams.Where(s => SubRemoverSettings.IsTextSubtitle(s.codec_type, s.codec_name)).Select(s => s.Language),
                     SubtitleFileLanguages(path));
                 if ((await _hashSubtitles.Lookup(item, languages, options.DryRun ? HashMode.LogOnly : HashMode.Download, ct, _subRemoverSettings.HashDownloadsPerDay).ConfigureAwait(false)).Check == HashCheck.TryLater)
-                    return Outcome.NothingToDo;
+                    return Outcome.Later;
             }
 
             LogPlan(path, plan, options.DryRun);
@@ -241,13 +249,13 @@ namespace Emby.AudioRemover
             if (OtherToolIsWorkingOn(path))
             {
                 _log.Info("AudioRemover: SubRemover is changing {0} right now; leaving it for the next run", path);
-                return Outcome.NothingToDo;
+                return Outcome.Later;
             }
 
             // Before anything is written: is there room for the new file (and the backup copy)? A full disk leaves the
             // video alone until a later run; it doesn't count as a failure of the video.
-            var keepsBackup = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out _) != null;
-            var noRoom = FreeSpace.ProblemFor(path, options.BackupMode, options.BackupFolder, keepsBackup);
+            var keepsBackup = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out _, _otherPlugin) != null;
+            var noRoom = FreeSpace.ProblemFor(path, options.BackupMode, options.BackupFolder, keepsBackup, (long)options.KeepFreeGb << 30);
             if (noRoom != null)
             {
                 _log.Warn($"AudioRemover: left {path} unchanged: {noRoom}. It is tried again in the next run.");
@@ -410,10 +418,6 @@ namespace Emby.AudioRemover
         }
 
         /// <summary>
-        /// SubRemover's temporary file next to the video, still being written: it's rewriting that video at this moment.
-        /// One left behind by a crash stops being written to, so it doesn't block the video for good.
-        /// </summary>
-        /// <summary>
         /// "Wait until SubRemover has checked a video": true (and logged) for an original video SubRemover hasn't been
         /// through and whose hash-matched subtitles nobody has looked up yet.
         /// </summary>
@@ -429,7 +433,17 @@ namespace Emby.AudioRemover
                     ? "AudioRemover: SubRemover's record of checked videos couldn't be read, so videos it hasn't changed wait for a later run"
                     : $"AudioRemover: waiting for SubRemover where needed; it has checked {checks.Count} videos so far");
             }
-            if (checks.HasChecked(path) || !IsOriginal(path, state) || (_hashSubtitles?.AlreadyChecked(path) ?? false)) return false;
+            if (checks.HasChecked(path) || !IsOriginal(path, state) || (_hashSubtitles?.AlreadyChecked(path) ?? false))
+            {
+                state.WaitingSince.Remove(path);
+                return false;
+            }
+            if (!state.KeepWaiting(path, DateTime.UtcNow))
+            {
+                _log.Info("AudioRemover: " + path + ": SubRemover hasn't checked it in " + AudioRemoverState.LongestWaitDays +
+                          " days (it may be in test mode, or not cover this library), so it isn't waited for any longer");
+                return false;
+            }
 
             WaitingForSubRemover.Add(path);
             _log.Info("AudioRemover: " + path + ": " + (options.DryRun ? "would wait" : "left for later") +
@@ -441,12 +455,13 @@ namespace Emby.AudioRemover
         /// Not yet rewritten by AudioRemover (no backup of it) or SubRemover (no backup beside it): its hash is still the
         /// one subtitle sites know.
         /// </summary>
-        private static bool IsOriginal(string path, AudioRemoverState state)
+        private bool IsOriginal(string path, AudioRemoverState state)
         {
             // A backup made before 1.0.2 has no record of the rewritten file: the video then counts as changed.
             var stamp = MovedVideos.StampOrNull(path);
             if (BackupLedger.For(state, path).Any(b => b.Result == null || BackupLedger.IsOurOutput(b, stamp))) return false;
-            return !File.Exists(path + ".subremover.bak");
+            // With a backup folder there's nothing next to the video; SubRemover's record tells.
+            return !File.Exists(path + ".subremover.bak") && _otherPlugin?.Wrote(path, stamp) != true;
         }
 
         private static readonly HashSet<string> SubtitleExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -470,6 +485,10 @@ namespace Emby.AudioRemover
             }
         }
 
+        /// <summary>
+        /// SubRemover's temporary file next to the video, still being written: it's rewriting that video at this moment.
+        /// One left behind by a crash stops being written to, so it doesn't block the video for good.
+        /// </summary>
         internal static bool OtherToolIsWorkingOn(string path, DateTime? nowUtc = null)
         {
             var temp = new FileInfo(path + ".subremover-tmp");
@@ -609,26 +628,20 @@ namespace Emby.AudioRemover
         }
 
         /// <summary>A probe for a comparison only: null when it fails.</summary>
-        private ProbeResult QuietProbe(string path)
-        {
-            try
-            {
-                var result = _runner.RunFfprobe(FfmpegArgs.Probe(path), CancellationToken.None).GetAwaiter().GetResult();
-                return result.Success ? _json.DeserializeFromString<ProbeResult>(result.StdOut) : null;
-            }
-            catch (Exception) { return null; }
-        }
-
         private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state)
         {
+            var from = MovedVideos.StampOrNull(path);
             // The backup that holds this video's original is kept; a backup of an earlier file of the same name is not it.
-            var kept = BackupLedger.OriginalOf(state, path, MovedVideos.StampOrNull(path), File.Exists, out var replaced);
+            var kept = BackupLedger.OriginalOf(state, path, from, File.Exists, out var replaced, _otherPlugin);
             if (replaced)
                 _log.Info("AudioRemover: {0} has a backup, but the file was replaced by a new copy since. The new copy gets its own backup; the older one stays on the restore list.", path);
 
+            else if (kept != null && !BackupLedger.For(state, path).Any(b => BackupLedger.IsOurOutput(b, from)))
+                _log.Info("AudioRemover: {0} was changed by SubTools (or only its date was reset) since AudioRemover wrote it; its first backup stays the original", path);
+
             var result = BackupManager.ReplaceVideo(path, temp, options.BackupMode, options.BackupFolder, kept?.BackupPath);
             // What was changed, for the restore list (and its "Why" filter).
-            BackupLedger.Record(state, path, result, kept, replaced, result.Success ? MovedVideos.StampOrNull(path) : null, BackupNotes.Describe(plan));
+            BackupLedger.Record(state, path, result, kept, replaced, result.Success ? MovedVideos.StampOrNull(path) : null, BackupNotes.Describe(plan), from);
             if (result.OlderBackupTo != null)
                 _log.Info("AudioRemover: the backup {0} belongs to an earlier file of that name; renamed it to {1}", result.OlderBackupFrom, result.OlderBackupTo);
             if (!result.Success)

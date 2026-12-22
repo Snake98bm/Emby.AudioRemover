@@ -49,18 +49,20 @@ namespace Emby.AudioRemover.Core
 
         /// <param name="subRemoverLoaded">Whether SubRemover is installed in this Emby; null: look it up.</param>
         /// <returns>
-        /// Null when SubRemover isn't installed. SubRemover's defaults (look-up on) when it is but hasn't saved its settings
+        /// Null when SubRemover isn't installed, whatever files it left behind. SubRemover's defaults (look-up on) when it is but hasn't saved its settings
         /// yet. <see cref="Unreadable"/> when the file can't be read.
         /// </returns>
         public static SubRemoverSettings Read(string configurationsFolder, IJsonSerializer json, bool? subRemoverLoaded = null)
         {
+            // First of all: SubRemover's files stay in Emby's settings folder after it is removed.
+            if (!(subRemoverLoaded ?? IsSubRemoverLoaded())) return null;
             var path = Path.Combine(configurationsFolder, FileName);
             for (var attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
                     if (!File.Exists(path))
-                        return (subRemoverLoaded ?? IsSubRemoverLoaded()) ? new SubRemoverSettings { OptionsVersion = 2 } : null;
+                        return new SubRemoverSettings { OptionsVersion = 2 };
                     var settings = json.DeserializeFromFile<SubRemoverSettings>(path);
                     if (settings != null) return settings;
                 }
@@ -73,6 +75,11 @@ namespace Emby.AudioRemover.Core
         }
 
         private static bool IsSubRemoverLoaded() =>
-            AppDomain.CurrentDomain.GetAssemblies().Any(a => string.Equals(a.GetName().Name, "Emby.Subremover", StringComparison.OrdinalIgnoreCase));
+            AppDomain.CurrentDomain.GetAssemblies().Any(a => IsSubRemover(a.GetName().Name));
+
+        // The assembly kept its name when the plugin became SubTools (only its file is called Emby.SubTools.dll); both are looked for.
+        internal static bool IsSubRemover(string assemblyName) =>
+            string.Equals(assemblyName, "Emby.Subremover", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(assemblyName, "Emby.SubTools", StringComparison.OrdinalIgnoreCase);
     }
 }
