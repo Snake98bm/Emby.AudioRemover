@@ -43,7 +43,9 @@ namespace Emby.AudioRemover
                 return new StatusItem(Caption, "Not run yet", ItemStatus.None);
 
             if (lastRun.Problem != null)
-                return new StatusItem(Caption, $"Didn't run at {When(lastRun.FinishedUtc)}: {lastRun.Problem}", ItemStatus.Failed);
+                return new StatusItem(Caption, lastRun.StoppedEarly
+                    ? $"Last run stopped early at {When(lastRun.FinishedUtc)}: {lastRun.Problem}. {lastRun.Changed} changed before that. Log: {lastRun.LogFile}"
+                    : $"Didn't run at {When(lastRun.FinishedUtc)}: {lastRun.Problem}", ItemStatus.Failed);
 
             var counts = lastRun.DryRun
                 ? $"{lastRun.WouldChange} would change"
