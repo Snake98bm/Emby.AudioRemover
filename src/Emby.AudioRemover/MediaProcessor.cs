@@ -58,6 +58,10 @@ namespace Emby.AudioRemover
 
         private readonly HashMatchedSubtitles _hashSubtitles;
         private readonly SubRemoverSettings _subRemoverSettings;
+
+        /// <summary>Whether a video just failed because its share went away. Such a failure isn't counted against the video.</summary>
+        public Func<string, bool> FailedByShare { get; set; }
+
         private readonly Lazy<SubRemoverChecks> _subRemoverChecks;
         private readonly OtherPluginRecord _otherPlugin;
         private bool _checksLogged;
@@ -269,6 +273,11 @@ namespace Emby.AudioRemover
                 _lastFailure = null;
                 if (!await RemuxAndSwap(path, stamp, before, plan, options, state, ct).ConfigureAwait(false))
                 {
+                    if (FailedByShare?.Invoke(path) == true)
+                    {
+                        _log.Info("AudioRemover: " + path + ": not counted as a failure of the video, its share went away; tried again in the next run");
+                        return Outcome.Failed;
+                    }
                     var count = state.RecordFailure(path, stamp, DateTime.UtcNow, _lastFailure);
                     _log.Info("AudioRemover: " + path + ": failure " + count + " of " + AudioRemoverState.MaxFailures +
                               (count >= AudioRemoverState.MaxFailures ? "; left alone from now on until the file changes" : "; tried again in the next run"));

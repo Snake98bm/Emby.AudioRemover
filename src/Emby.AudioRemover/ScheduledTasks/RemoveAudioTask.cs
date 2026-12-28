@@ -178,10 +178,18 @@ namespace Emby.AudioRemover.ScheduledTasks
             var counts = Enum.GetValues(typeof(Outcome)).Cast<Outcome>().ToDictionary(o => o, o => 0);
             var limit = LimitFor(options, newVideosOnly: newVideos != null);
             var changes = 0;
+            // One pre-built string: paths may contain braces.
+            var share = new ShareWatch(LibraryFolders(_libraryManager, options), line => _log.Error("AudioRemover: " + line));
+            processor.FailedByShare = path => share.FailedByShare(path);
             for (var i = 0; i < items.Count; i++)
             {
                 if (cancellationToken.IsCancellationRequested) Stopped(i, items.Count, cancellationToken);
                 progress.Report(PercentDone(i, items.Count, changes, limit));
+                if (share.IsAway(items[i].Path))
+                {
+                    counts[Outcome.Later]++;
+                    continue;
+                }
 
                 Outcome outcome;
                 try
@@ -195,9 +203,18 @@ namespace Emby.AudioRemover.ScheduledTasks
                 }
                 catch (Exception ex)
                 {
-                    _log.ErrorException("AudioRemover: unexpected error on {0}", ex, items[i].Path);
-                    outcome = Outcome.Failed;
+                    if (share.FailedByShare(items[i].Path, ex)) outcome = Outcome.Later;
+                    else
+                    {
+                        _log.ErrorException("AudioRemover: unexpected error on {0}", ex, items[i].Path);
+                        outcome = Outcome.Failed;
+                    }
+                    counts[outcome]++;
+                    continue;
                 }
+                // Its share went away while it was being read or rewritten: nothing wrong with the video.
+                if (outcome == Outcome.Failed && share.FailedByShare(items[i].Path)) outcome = Outcome.Later;
+                else share.Worked(items[i].Path);
                 counts[outcome]++;
 
                 if (outcome == Outcome.Changed || outcome == Outcome.WouldChange) changes++;
@@ -237,8 +254,10 @@ namespace Emby.AudioRemover.ScheduledTasks
                 Later = counts[Outcome.Later],
                 WaitingForSubTools = processor.WaitingForSubRemover.Count,
                 LogFile = runLog.FileName,
+                StoppedEarly = share.Problem != null,
                 // Most videos failed and the share is gone now: say so instead of only counting failures.
-                Problem = counts[Outcome.Failed] >= 10 && counts[Outcome.Failed] * 2 >= items.Count
+                Problem = share.Problem != null ? share.Problem + $"; {counts[Outcome.Later]} videos are left for the next run"
+                    : counts[Outcome.Failed] >= 10 && counts[Outcome.Failed] * 2 >= items.Count
                     ? Unreachable(LibraryFolders(_libraryManager, options)) : null
             };
             _store.Save(state);

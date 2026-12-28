@@ -100,6 +100,9 @@ namespace Emby.AudioRemover.Core
 
         /// <summary>Set when the run stopped before checking any videos, e.g. no libraries selected.</summary>
         public string Problem { get; set; }
+
+        /// <summary>The run did start, but a media share went away: <see cref="Problem"/> says which.</summary>
+        public bool StoppedEarly { get; set; }
     }
 
     public class AudioRemoverState
