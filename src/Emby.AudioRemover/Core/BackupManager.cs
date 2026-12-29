@@ -211,15 +211,20 @@ namespace Emby.AudioRemover.Core
             return aside;
         }
 
-        /// <summary>Deletes a file of ours if it can; a read-only mark (Windows) is cleared first.</summary>
+        /// <summary>Deletes a file of ours; a read-only mark (Windows refuses to delete those) is cleared first.</summary>
+        internal static void DeleteFile(string path)
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            File.Delete(path);
+        }
+
+        /// <summary>Deletes a file of ours if it can.</summary>
         public static void TryDelete(string path)
         {
             try
             {
-                if (path == null || !File.Exists(path)) return;
-                var attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
-                File.Delete(path);
+                if (path != null && File.Exists(path)) DeleteFile(path);
             }
             catch { }
         }

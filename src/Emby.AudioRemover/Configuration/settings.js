@@ -50,6 +50,7 @@ define([], function () {
         var redraw = {};        // setting name -> function that refreshes its control from values
         var loaded = false;
         var dirty = false;
+        var hidden = false;     // the page isn't showing: stop asking the server
         var pollTimer = null;
         var backupList = null;  // what GET AudioRemover/Backups returned, while the restore list is open
 
@@ -87,6 +88,109 @@ define([], function () {
             view.querySelectorAll('.sr-panel').forEach(function (p) { p.classList.toggle('sr-active', p.getAttribute('data-panel') === id); });
             try { sessionStorage.setItem('audioRemoverTab', id); } catch (e) { }
             if (id === 'Logs') loadLog(null);
+        }
+
+        // ---------------------------------------------------------------- counts above the tabs
+
+        // Like SubTools' boxes: a click opens the list of what the number counts.
+        function countTile(kind, label, value, note, cls, tabName, open) {
+            var parts = [
+                h('span', { class: 'sr-count-num', text: value == null ? '–' : Number(value).toLocaleString() }),
+                h('span', { class: 'sr-count-label', text: label }),
+                note ? h('span', { class: 'sr-count-note', text: note }) : null
+            ];
+            var tile = h('button', { type: 'button', class: 'sr-count' + (cls ? ' ' + cls : ''), title: 'Show the list', onclick: function () {
+                if (countList && countList.kind === kind) { closeCountList(); return; }
+                countList = { kind: kind, label: label, tabName: tabName, open: open };
+                drawCountList();
+            } }, parts);
+            tile.setAttribute('data-kind', kind);
+            tile.setAttribute('aria-expanded', countList && countList.kind === kind ? 'true' : 'false');
+            return tile;
+        }
+
+        // The list that is open under the boxes, or null.
+        var countList = null;
+
+        function markCountTile() {
+            view.querySelectorAll('button.sr-count').forEach(function (b) {
+                b.setAttribute('aria-expanded', countList && countList.kind === b.getAttribute('data-kind') ? 'true' : 'false');
+            });
+        }
+
+        function closeCountList() {
+            countList = null;
+            markCountTile();
+            var box = el('srCountList');
+            if (box) { box.innerHTML = ''; box.style.display = 'none'; }
+        }
+
+        function drawCountList() {
+            var box = el('srCountList');
+            var shown = countList;
+            if (!box || !shown) return;
+            markCountTile();
+            box.innerHTML = '';
+            box.style.display = '';
+            var note = h('div', { class: 'sr-muted', role: 'status', text: 'Loading…' });
+            var rows = h('div', { class: 'sr-countlist-rows' });
+            var find = h('input', { type: 'text', class: 'sr-input', placeholder: 'Search', 'aria-label': 'Search this list' });
+            var asked = 0;
+            function load() {
+                var mine = ++asked;
+                getJson('AudioRemover/CountList', { Kind: shown.kind, Find: find.value.trim() }).then(function (r) {
+                    if (countList !== shown || mine !== asked) return;
+                    note.textContent = r.Note || '';
+                    rows.innerHTML = '';
+                    var items = r.Items || [];
+                    if (!items.length) return;
+                    rows.appendChild(h('table', { class: 'sr-table' }, [
+                        h('tr', {}, [h('th', { text: 'File' }), h('th', { text: r.DetailTitle }), h('th', { text: r.WhenTitle })])
+                    ].concat(items.map(function (i) {
+                        return h('tr', {}, [
+                            h('td', {}, [h('div', { class: 'sr-file', text: i.File }), h('div', { class: 'sr-folder', text: i.Folder })]),
+                            h('td', { text: i.Detail || '' }),
+                            h('td', { text: i.When || '' })
+                        ]);
+                    }))));
+                }, function (err) {
+                    errorText(err).then(function (t) { if (countList === shown && mine === asked) note.textContent = 'Couldn\'t load the list: ' + t; });
+                });
+            }
+            var typing = null;
+            find.addEventListener('input', function () { clearTimeout(typing); typing = setTimeout(load, 300); });
+            find.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+            box.appendChild(h('div', { class: 'sr-countlist-head' }, [
+                h('strong', { text: shown.label }),
+                find,
+                shown.open ? h('button', { type: 'button', class: 'sr-btn', text: 'Open the ' + shown.tabName + ' tab', onclick: function () { var go = shown.open; closeCountList(); go(); } }) : null,
+                h('button', { type: 'button', class: 'sr-btn', text: '✕ Close', onclick: closeCountList })
+            ]));
+            box.appendChild(note);
+            box.appendChild(rows);
+            load();
+        }
+
+        function showCounts(c) {
+            var box = el('srCounts');
+            if (!box || !c) return;
+            box.innerHTML = '';
+            if (c.Problem) { box.appendChild(h('div', { class: 'sr-count-note', text: c.Problem })); return; }
+            var since = c.Since ? 'since ' + c.Since : null;
+            var also = function (n, one, many) { return Number(n || 0).toLocaleString() + ' ' + (n === 1 ? one : many) + (since ? ', ' + since : ''); };
+            var add = function (kind, label, value, note, tabName, open) { box.appendChild(countTile(kind, label, value, note, '', tabName, open)); };
+            var backups = function () { showTab('Backups'); };
+            add('movies', 'Movies changed', c.Movies, since, 'Backups', backups);
+            add('episodes', 'TV episodes changed', c.Episodes, also(c.Shows, 'show', 'shows'), 'Backups', backups);
+            add('tracks', 'Audio tracks removed', c.TracksRemoved, also(c.LanguagesRemoved, 'language', 'languages'), 'Backups', backups);
+            add('checked', 'Videos checked', c.Checked, 'of ' + Number(c.Checked + c.Left).toLocaleString() + ' in your libraries');
+            add('left', 'Left to check', c.Left, c.LeftFailed ? Number(c.LeftFailed).toLocaleString() + ' skipped after failures' : 'videos');
+        }
+
+        var countsAsked = 0;
+        function refreshCounts() {
+            countsAsked = Date.now();
+            getJson('AudioRemover/Counts').then(showCounts, function () { });
         }
 
         // ---------------------------------------------------------------- settings
@@ -834,6 +938,7 @@ define([], function () {
                 dirty = false;
                 draw();
                 setSaveStatus('');
+                refreshCounts();
                 pollIfRunning(p.Status);
                 pollUpdate(p.UpdateStatus && p.UpdateStatus.Status);
                 pollWhisper(p.Whisper);
@@ -860,6 +965,7 @@ define([], function () {
                 if (r.Suggestions) showSuggestions(r.Suggestions);
                 dirty = false;
                 setSaveStatus('Saved.');
+                refreshCounts();
                 if (window.Dashboard && Dashboard.processPluginConfigurationUpdateResult) {
                     try { Dashboard.processPluginConfigurationUpdateResult(); } catch (e) { }
                 }
@@ -884,11 +990,13 @@ define([], function () {
         // While a run is going, the status line follows it.
         function pollIfRunning(status) {
             clearTimeout(pollTimer);
-            if (!status || status.State !== 'InProgress') return;
+            if (hidden || !status || status.State !== 'InProgress') return;
             pollTimer = setTimeout(function () {
                 getJson('AudioRemover/Status').then(function (s) {
                     var box = el('srRunStatus');
                     if (box) showStatus(box, s);
+                    // The boxes follow a run, but not at every look: working them out takes the server longer.
+                    if (!s || s.State !== 'InProgress' || Date.now() - countsAsked > 30000) refreshCounts();
                     pollIfRunning(s);
                 }, function () { pollIfRunning(status); });
             }, 4000);
@@ -898,7 +1006,7 @@ define([], function () {
         el('srSaveTop').addEventListener('click', function () { save(); });
         el('srRunTop').addEventListener('click', function () { showTab('Run'); runNow(); });
 
-        view.addEventListener('viewshow', function () { load(); });
-        view.addEventListener('viewhide', function () { clearTimeout(pollTimer); clearTimeout(whisperTimer); clearTimeout(suggestTimer); clearTimeout(updateTimer); });
+        view.addEventListener('viewshow', function () { hidden = false; load(); });
+        view.addEventListener('viewhide', function () { hidden = true; closeCountList(); clearTimeout(pollTimer); clearTimeout(whisperTimer); clearTimeout(suggestTimer); clearTimeout(updateTimer); });
     };
 });

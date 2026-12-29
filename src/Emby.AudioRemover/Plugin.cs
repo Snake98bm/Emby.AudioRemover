@@ -45,6 +45,9 @@ namespace Emby.AudioRemover
             // Run logs of 1.0.6 and older sit in Emby's log folder, where Emby's own clean-up deletes them after a few days.
             MediaProcessor.ChangesFolder = _logDirectory;
             try { RunLog.MoveOldLogs(applicationHost.Resolve<IApplicationPaths>().LogDirectoryPath, _logDirectory); } catch (Exception) { }
+            // Read by the other plugins, to tell a rewrite made here from a new copy of the video.
+            RewriteList.Own = RewriteList.PathIn(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, RewriteList.AudioRemoverFile);
+            OriginalHashes = new OriginalHashStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             OtherPlugin = new OtherPluginRecord(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             _state = new StateStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             Whisper = new WhisperInstall(Path.Combine(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "AudioRemover-whisper"));
@@ -54,6 +57,9 @@ namespace Emby.AudioRemover
         }
 
         public static Plugin Instance { get; private set; }
+
+        /// <summary>The videos' hashes from before they were first changed (shared with SubTools).</summary>
+        internal OriginalHashStore OriginalHashes { get; }
 
         /// <summary>whisper.cpp and its model, for listening to audio; downloaded on first use.</summary>
         internal WhisperInstall Whisper { get; }
@@ -859,6 +865,36 @@ namespace Emby.AudioRemover
         {
             try { return RunStatus.GivenUpLines(_state.Load().GivenUpVideos(MovedVideos.StampOrNull)); }
             catch (Exception ex) { return new List<string> { "List unavailable: " + ex.Message }; }
+        }
+
+        private readonly object _countsLock = new object();
+        private List<CountBoxes.Video> _countVideos;
+        private string _countVideosFor;
+        private DateTime _countVideosUtc;
+
+        /// <summary>
+        /// The boxes above the tabs. Emby's list of videos is kept for a minute: a page asks again while a run goes on, and
+        /// for every letter typed in a list's search.
+        /// </summary>
+        internal CountBoxes CountBoxes()
+        {
+            var options = OptionsForEditing();
+            var key = string.Join("|", options.Libraries, options.OnlyPathContains, options.BackupMode, options.BackupFolder);
+            List<CountBoxes.Video> videos;
+            lock (_countsLock)
+            {
+                var age = DateTime.UtcNow - _countVideosUtc;
+                if (_countVideos == null || _countVideosFor != key || age > TimeSpan.FromMinutes(1) || age < TimeSpan.Zero)
+                {
+                    _countVideos = RemoveAudioTask.VideosForCounts(_libraryManager, options);
+                    _countVideosFor = key;
+                    _countVideosUtc = DateTime.UtcNow;
+                }
+                videos = _countVideos;
+            }
+            // The record as the next run will use it: after a settings change every video is left to check again.
+            var state = _state.Load().PreviewFor(MediaProcessor.SettingsFrom(options).Signature(), options.ReprocessAll);
+            return new CountBoxes(ChangesHistory.Parse(RunLog.ReadChanges(_logDirectory, int.MaxValue)), videos, state, options.DryRun);
         }
 
         internal string BackupCountText()

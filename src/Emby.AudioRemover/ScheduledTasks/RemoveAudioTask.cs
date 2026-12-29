@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Emby.AudioRemover.Core;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
@@ -102,7 +103,7 @@ namespace Emby.AudioRemover.ScheduledTasks
                 _log.Warn("AudioRemover: " + StateStore.LastFallback);
                 StateStore.LastFallback = null;
             }
-            var problem = Validate(options, LibraryFolders(_libraryManager, options));
+            var problem = Validate(options, LibraryFolders(_libraryManager, options), null, AllLibraryFolders(_libraryManager));
             if (problem != null)
             {
                 _log.Error("AudioRemover: {0}. Fix it under Plugins → AudioRemover.", problem);
@@ -115,6 +116,8 @@ namespace Emby.AudioRemover.ScheduledTasks
             var state = _store.Load();
             if (state.InProgress != null)
             {
+                var repaired = Leftovers.RepairSwap(state);
+                if (repaired != null) _log.Warn("AudioRemover: " + repaired);
                 if (Leftovers.PutBackOriginal(state.InProgress, b => state.Backups.Any(e => string.Equals(e.BackupPath, b, StringComparison.OrdinalIgnoreCase)))) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
                 foreach (var file in Leftovers.Clean(state.InProgress)) _log.Info("AudioRemover: deleted leftover {0} from an interrupted run", file);
                 state.InProgress = null;
@@ -288,7 +291,11 @@ namespace Emby.AudioRemover.ScheduledTasks
         {
             var moves = MovedVideos.Reconnect(state, items.Select(i => i.Path).ToList(), File.Exists, MovedVideos.StampOrNull);
             if (moves.Count == 0) return;
-            if (!dryRun) _store.Save(state);
+            if (!dryRun)
+            {
+                _store.Save(state);
+                MoveHashes(moves, _log);
+            }
             // One pre-built string: paths may contain braces.
             _log.Info($"AudioRemover: {moves.Count} video{(moves.Count == 1 ? "" : "s")} moved since an earlier run" +
                       (dryRun ? " (test mode: a real run would note this)" : "") + "; their records and backups now follow them:" +
@@ -312,14 +319,15 @@ namespace Emby.AudioRemover.ScheduledTasks
         /// <returns>How many videos a run may change; 0 is no limit. A run for new videos does all of them.</returns>
         internal static int LimitFor(PluginOptions options, bool newVideosOnly) => newVideosOnly ? 0 : options.MaxItemsPerRun;
 
-        internal static string Validate(PluginOptions o, IEnumerable<string> libraryFolders, Func<string, bool> folderExists = null)
+        internal static string Validate(PluginOptions o, IEnumerable<string> libraryFolders, Func<string, bool> folderExists = null,
+            IEnumerable<string> everyLibraryFolder = null)
         {
             if (string.IsNullOrWhiteSpace(o.Libraries)) return "no libraries selected";
             var unreachable = Unreachable(libraryFolders, folderExists);
             if (unreachable != null) return unreachable + ". Nothing was changed";
             if (PlannerSettings.ParseLanguages(o.KeepLanguages).Count == 0) return "no languages to keep - refusing to remove every audio track";
             if (o.BackupMode == BackupMode.BackupFolder && !Directory.Exists(o.BackupFolder)) return "backup folder '" + o.BackupFolder + "' does not exist";
-            if (o.BackupMode == BackupMode.BackupFolder) return BackupPaths.OverlapProblem(o.BackupFolder, libraryFolders);
+            if (o.BackupMode == BackupMode.BackupFolder) return BackupPaths.OverlapProblem(o.BackupFolder, everyLibraryFolder ?? libraryFolders);
             return null;
         }
 
@@ -346,6 +354,16 @@ namespace Emby.AudioRemover.ScheduledTasks
                 .SelectMany(f => f.Locations ?? Array.Empty<string>()).Select(WithTrailingSeparator).ToList();
         }
 
+        /// <summary>Every Emby library's folders, ticked here or not: Emby would list backups in any of them as videos.</summary>
+        internal static List<string> AllLibraryFolders(ILibraryManager libraryManager) =>
+            libraryManager.GetVirtualFolders().SelectMany(f => f.Locations ?? Array.Empty<string>()).Select(WithTrailingSeparator).ToList();
+
+        private static void MoveHashes(List<MovedVideos.Move> moves, ILogger log)
+        {
+            try { Plugin.Instance?.OriginalHashes?.ApplyMoves(moves.Select(m => new KeyValuePair<string, string>(m.From, m.To))); }
+            catch (Exception ex) { log.Warn($"AudioRemover: couldn't move the original hashes of moved videos: {ex.Message}"); }
+        }
+
         /// <summary>
         /// Follows videos moved or renamed on the share (see <see cref="MovedVideos.Reconnect"/>) for the restore task and
         /// "Clean up old backup files", so a moved video's backup is neither forgotten nor offered for deletion. Saves the
@@ -358,6 +376,7 @@ namespace Emby.AudioRemover.ScheduledTasks
             var moves = MovedVideos.Reconnect(state, paths, File.Exists, MovedVideos.StampOrNull);
             if (moves.Count == 0) return moves;
             store.Save(state);
+            MoveHashes(moves, log);
             log.Info($"AudioRemover: {moves.Count} video{(moves.Count == 1 ? "" : "s")} moved since an earlier run; their records and backups now follow them" +
                      string.Concat(moves.Take(10).Select(m => $"\n    {m.From} -> {m.To}")) + (moves.Count > 10 ? $"\n    and {moves.Count - 10} more" : ""));
             return moves;
@@ -419,17 +438,34 @@ namespace Emby.AudioRemover.ScheduledTasks
             // The settings list only has the libraries' ids; this names them. One pre-built string: paths may contain braces.
             log.Info("AudioRemover libraries: " + (folders.Count == 0 ? "none found"
                 : string.Join(", ", folders.Select(f => $"{f.Name} ({string.Join("; ", f.Locations ?? Array.Empty<string>())})"))));
-            return LibraryVideos(libraryManager, folders)
-                .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path))
-                .Where(i => PathFilter.Matches(i.Path, options.OnlyPathContains))
-                // Never a backup copy: a backup folder inside a library would otherwise be stripped again and again.
-                .Where(i => options.BackupMode != BackupMode.BackupFolder || !BackupPaths.IsInside(i.Path, options.BackupFolder))
+            return Selected(LibraryVideos(libraryManager, folders), options)
                 // Before File.Exists, so a run for a few new videos doesn't touch every file on the share.
                 .Where(i => onlyThese == null || onlyThese.Contains(i.Path))
-                .Where(i => FfmpegArgs.MuxerFor(i.Path) != null && File.Exists(i.Path))
+                .Where(i => File.Exists(i.Path))
                 .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        // The videos the settings cover, by Emby's records alone: no file is touched.
+        private static IEnumerable<BaseItem> Selected(IEnumerable<BaseItem> videos, PluginOptions options) =>
+            videos.Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path))
+                .Where(i => PathFilter.Matches(i.Path, options.OnlyPathContains))
+                // Never a backup copy: a backup folder inside a library would otherwise be stripped again and again.
+                .Where(i => options.BackupMode != BackupMode.BackupFolder || !BackupPaths.IsInside(i.Path, options.BackupFolder))
+                .Where(i => FfmpegArgs.MuxerFor(i.Path) != null);
+
+        /// <summary>The videos a run looks at, for the boxes above the tabs, in a run's order. Files gone since Emby's last scan are still in it.</summary>
+        internal static List<CountBoxes.Video> VideosForCounts(ILibraryManager libraryManager, PluginOptions options)
+        {
+            var selected = new HashSet<string>((options.Libraries ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
+            var folders = libraryManager.GetVirtualFolders().Where(f => selected.Contains(f.ItemId)).ToList();
+            return Selected(LibraryVideos(libraryManager, folders), options)
+                .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(i => new CountBoxes.Video { Path = i.Path, IsEpisode = i is Episode, Show = (i as Episode)?.SeriesName })
                 .ToList();
         }
 

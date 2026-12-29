@@ -148,7 +148,7 @@ namespace Emby.AudioRemover.ScheduledTasks
             {
                 try
                 {
-                    if (File.Exists(later.BackupPath)) File.Delete(later.BackupPath);
+                    if (File.Exists(later.BackupPath)) BackupManager.DeleteFile(later.BackupPath);
                     else if (Storage.MayBeOffline(later.BackupPath)) continue;
                     state.Backups.Remove(later);
                     _log.Info("AudioRemover: deleted the later backup {0}: it held an already changed copy of {1}", later.BackupPath, path);
@@ -167,6 +167,8 @@ namespace Emby.AudioRemover.ScheduledTasks
             var state = _store.Load();
             if (state.InProgress != null)
             {
+                var repaired = Leftovers.RepairSwap(state);
+                if (repaired != null) _log.Warn("AudioRemover: " + repaired);
                 if (Leftovers.PutBackOriginal(state.InProgress, b => state.Backups.Any(e => string.Equals(e.BackupPath, b, StringComparison.OrdinalIgnoreCase)))) _log.Warn("AudioRemover: put the original of {0} back; an interrupted run had set it aside", state.InProgress);
                 foreach (var file in Leftovers.Clean(state.InProgress)) _log.Info("AudioRemover: deleted leftover {0} from an interrupted run", file);
                 state.InProgress = null;

@@ -54,6 +54,23 @@ namespace Emby.AudioRemover
     {
     }
 
+    [Route("/AudioRemover/Counts", "GET", Summary = "The numbers in the boxes above the tabs", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetCounts : IReturn<CountsDto>
+    {
+    }
+
+    [Route("/AudioRemover/CountList", "GET", Summary = "The list behind one of the boxes above the tabs", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetCountList : IReturn<CountListDto>
+    {
+        /// <summary>Which box: movies, episodes, tracks, checked or left.</summary>
+        public string Kind { get; set; }
+
+        /// <summary>Only rows with this text in them.</summary>
+        public string Find { get; set; }
+    }
+
     [Route("/AudioRemover/Whisper", "GET", Summary = "The Whisper status line", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class GetWhisperStatus : IReturn<StatusDto>
@@ -398,6 +415,18 @@ namespace Emby.AudioRemover
         public object Post(StopRun request) => StatusDto.From(Plugin.StopRun());
 
         public object Get(GetRunStatus request) => StatusDto.From(Plugin.CurrentStatus());
+
+        public object Get(GetCounts request)
+        {
+            try { return Plugin.CountBoxes().Counts(); }
+            catch (Exception ex) { return new CountsDto { Problem = "The numbers are unavailable: " + ex.Message }; }
+        }
+
+        public object Get(GetCountList request)
+        {
+            try { return Plugin.CountBoxes().List(request.Kind, request.Find); }
+            catch (Exception ex) { return new CountListDto { Note = "The list is unavailable: " + ex.Message, Items = new List<CountListRowDto>() }; }
+        }
 
         public object Get(GetWhisperStatus request) => StatusDto.From(Plugin.WhisperStatusFor(Plugin.OptionsForEditing()));
 
