@@ -861,6 +861,36 @@ namespace Emby.AudioRemover
             catch (Exception ex) { return new List<string> { "List unavailable: " + ex.Message }; }
         }
 
+        private readonly object _countsLock = new object();
+        private List<CountBoxes.Video> _countVideos;
+        private string _countVideosFor;
+        private DateTime _countVideosUtc;
+
+        /// <summary>
+        /// The boxes above the tabs. Emby's list of videos is kept for a minute: a page asks again while a run goes on, and
+        /// for every letter typed in a list's search.
+        /// </summary>
+        internal CountBoxes CountBoxes()
+        {
+            var options = OptionsForEditing();
+            var key = string.Join("|", options.Libraries, options.OnlyPathContains, options.BackupMode, options.BackupFolder);
+            List<CountBoxes.Video> videos;
+            lock (_countsLock)
+            {
+                var age = DateTime.UtcNow - _countVideosUtc;
+                if (_countVideos == null || _countVideosFor != key || age > TimeSpan.FromMinutes(1) || age < TimeSpan.Zero)
+                {
+                    _countVideos = RemoveAudioTask.VideosForCounts(_libraryManager, options);
+                    _countVideosFor = key;
+                    _countVideosUtc = DateTime.UtcNow;
+                }
+                videos = _countVideos;
+            }
+            // The record as the next run will use it: after a settings change every video is left to check again.
+            var state = _state.Load().PreviewFor(MediaProcessor.SettingsFrom(options).Signature(), options.ReprocessAll);
+            return new CountBoxes(ChangesHistory.Parse(RunLog.ReadChanges(_logDirectory, int.MaxValue)), videos, state, options.DryRun);
+        }
+
         internal string BackupCountText()
         {
             try

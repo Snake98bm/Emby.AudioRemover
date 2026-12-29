@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Emby.AudioRemover.Core;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
@@ -419,17 +420,34 @@ namespace Emby.AudioRemover.ScheduledTasks
             // The settings list only has the libraries' ids; this names them. One pre-built string: paths may contain braces.
             log.Info("AudioRemover libraries: " + (folders.Count == 0 ? "none found"
                 : string.Join(", ", folders.Select(f => $"{f.Name} ({string.Join("; ", f.Locations ?? Array.Empty<string>())})"))));
-            return LibraryVideos(libraryManager, folders)
-                .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path))
-                .Where(i => PathFilter.Matches(i.Path, options.OnlyPathContains))
-                // Never a backup copy: a backup folder inside a library would otherwise be stripped again and again.
-                .Where(i => options.BackupMode != BackupMode.BackupFolder || !BackupPaths.IsInside(i.Path, options.BackupFolder))
+            return Selected(LibraryVideos(libraryManager, folders), options)
                 // Before File.Exists, so a run for a few new videos doesn't touch every file on the share.
                 .Where(i => onlyThese == null || onlyThese.Contains(i.Path))
-                .Where(i => FfmpegArgs.MuxerFor(i.Path) != null && File.Exists(i.Path))
+                .Where(i => File.Exists(i.Path))
                 .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        // The videos the settings cover, by Emby's records alone: no file is touched.
+        private static IEnumerable<BaseItem> Selected(IEnumerable<BaseItem> videos, PluginOptions options) =>
+            videos.Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path))
+                .Where(i => PathFilter.Matches(i.Path, options.OnlyPathContains))
+                // Never a backup copy: a backup folder inside a library would otherwise be stripped again and again.
+                .Where(i => options.BackupMode != BackupMode.BackupFolder || !BackupPaths.IsInside(i.Path, options.BackupFolder))
+                .Where(i => FfmpegArgs.MuxerFor(i.Path) != null);
+
+        /// <summary>The videos a run looks at, for the boxes above the tabs, in a run's order. Files gone since Emby's last scan are still in it.</summary>
+        internal static List<CountBoxes.Video> VideosForCounts(ILibraryManager libraryManager, PluginOptions options)
+        {
+            var selected = new HashSet<string>((options.Libraries ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
+            var folders = libraryManager.GetVirtualFolders().Where(f => selected.Contains(f.ItemId)).ToList();
+            return Selected(LibraryVideos(libraryManager, folders), options)
+                .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(i => new CountBoxes.Video { Path = i.Path, IsEpisode = i is Episode, Show = (i as Episode)?.SeriesName })
                 .ToList();
         }
 

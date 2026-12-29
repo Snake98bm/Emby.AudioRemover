@@ -7,6 +7,24 @@
         #audioRemoverSettingsPage .sr-head h2 { margin: 0; }
         #audioRemoverSettingsPage .sr-headbtns { display: flex; gap: .6em; flex-wrap: wrap; align-items: center; }
         #audioRemoverSettingsPage .sr-lead { opacity: .8; line-height: 1.5; margin: 0 0 1.2em; max-width: 60em; }
+        #audioRemoverSettingsPage .sr-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(16em, 1fr)); max-width: 62em; gap: .8em; margin: 0 0 1.2em; }
+        @media (max-width: 40em) { #audioRemoverSettingsPage .sr-counts { grid-template-columns: 1fr 1fr; } }
+        #audioRemoverSettingsPage .sr-counts:empty { display: none; }
+        #audioRemoverSettingsPage .sr-count { display: flex; flex-direction: column; justify-content: flex-start; border: 1px solid var(--sr-line); border-radius: 8px; padding: .6em 1em;  background: rgba(128,128,128,.05); color: inherit; font: inherit; text-align: left; }
+        #audioRemoverSettingsPage button.sr-count { cursor: pointer; }
+        #audioRemoverSettingsPage button.sr-count:hover, #audioRemoverSettingsPage button.sr-count[aria-expanded="true"] { border-color: var(--sr-accent); }
+        #audioRemoverSettingsPage .sr-countlist { max-width: 62em; margin: 0 0 1.2em; padding: 1em; border: 1px solid var(--sr-line); border-radius: 8px; box-sizing: border-box; }
+        #audioRemoverSettingsPage .sr-countlist-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6em; margin-bottom: .6em; }
+        #audioRemoverSettingsPage .sr-countlist-head strong { flex: 1 1 auto; }
+        #audioRemoverSettingsPage .sr-countlist-head input[type=text] { width: 14em; }
+        #audioRemoverSettingsPage .sr-countlist-rows { max-height: 26em; overflow: auto; }
+        #audioRemoverSettingsPage .sr-countlist table.sr-table td { overflow-wrap: anywhere; }
+        #audioRemoverSettingsPage .sr-countlist table.sr-table td:first-child { width: 50%; }
+        #audioRemoverSettingsPage .sr-countlist table.sr-table td:last-child { white-space: nowrap; }
+        #audioRemoverSettingsPage .sr-count-num { display: block; font-size: 1.6em; font-weight: 600; line-height: 1.2; }
+        #audioRemoverSettingsPage .sr-count-label { display: block; font-size: .9em; opacity: .8; }
+        #audioRemoverSettingsPage .sr-count-note { display: block; font-size: .8em; opacity: .6; margin-top: .15em; }
+        #audioRemoverSettingsPage .sr-count.err .sr-count-num { color: #e57373; }
         #audioRemoverSettingsPage .sr-tabs { display: flex; flex-wrap: wrap; gap: .3em; border-bottom: 1px solid var(--sr-line); margin-bottom: 1.4em; }
         #audioRemoverSettingsPage .sr-tab { background: none; border: 0; border-bottom: 3px solid transparent; color: inherit; font: inherit; padding: .7em 1em; cursor: pointer; opacity: .75; }
         #audioRemoverSettingsPage .sr-tab:hover { opacity: 1; }
@@ -85,6 +103,9 @@
       </div>
       <p class="sr-lead" id="srLead"></p>
       <div class="sr-status err" id="srLoadError" role="alert"></div>
+
+      <div class="sr-counts" id="srCounts" role="status"></div>
+      <div class="sr-countlist" id="srCountList" style="display:none"></div>
 
       <div class="sr-tabs" role="tablist" id="srTabs"></div>
 

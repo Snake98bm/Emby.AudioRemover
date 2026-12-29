@@ -75,6 +75,11 @@ namespace Emby.AudioRemover
             (SettingsTabId.Run, "Re-check every video on next run",
                 "Forgets which videos were already done, including ones you restored, so the next real run checks all of them again; it " +
                 "then switches itself off. In test mode it only includes them and forgets nothing."),
+            (SettingsTabId.Run, "The boxes at the top",
+                "Click a box to see the list behind its number; click it again, or Close, to close the list. Movies changed, TV episodes " +
+                "changed and Audio tracks removed come from the list of changes AudioRemover keeps since 1.1.0, and a video changed twice " +
+                "counts once. Checked and Left to check are about the libraries and path filter saved below. After a change to what is " +
+                "kept or cleaned, every video is left to check again. Test mode doesn't mark videos as checked."),
             (SettingsTabId.Audio, "Quick setup",
                 "Ticks only English under 'Audio languages to keep', turns on 'Keep audio with no language set', and saves."),
             (SettingsTabId.Audio, "Audio languages to keep",
