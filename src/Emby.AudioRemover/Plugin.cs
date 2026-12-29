@@ -47,6 +47,7 @@ namespace Emby.AudioRemover
             try { RunLog.MoveOldLogs(applicationHost.Resolve<IApplicationPaths>().LogDirectoryPath, _logDirectory); } catch (Exception) { }
             // Read by the other plugins, to tell a rewrite made here from a new copy of the video.
             RewriteList.Own = RewriteList.PathIn(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, RewriteList.AudioRemoverFile);
+            RenameList.Own = RewriteList.PathIn(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, RenameList.FileName);
             OriginalHashes = new OriginalHashStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             OtherPlugin = new OtherPluginRecord(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());
             _state = new StateStore(applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, applicationHost.Resolve<IJsonSerializer>());

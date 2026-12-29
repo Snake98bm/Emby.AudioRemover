@@ -289,11 +289,12 @@ namespace Emby.AudioRemover.ScheduledTasks
         // preview copy changes.
         private void FollowMovedVideos(AudioRemoverState state, IList<BaseItem> items, bool dryRun)
         {
+            var seen = state.RenamesSeen;
             var moves = MovedVideos.Reconnect(state, items.Select(i => i.Path).ToList(), File.Exists, MovedVideos.StampOrNull);
+            if (!dryRun && (moves.Count > 0 || state.RenamesSeen != seen)) _store.Save(state);
             if (moves.Count == 0) return;
             if (!dryRun)
             {
-                _store.Save(state);
                 MoveHashes(moves, _log);
             }
             // One pre-built string: paths may contain braces.
@@ -373,9 +374,11 @@ namespace Emby.AudioRemover.ScheduledTasks
             StateStore store, ILogger log)
         {
             var paths = FindVideos(libraryManager, options, null, log).Select(i => i.Path).ToList();
+            var seen = state.RenamesSeen;
             var moves = MovedVideos.Reconnect(state, paths, File.Exists, MovedVideos.StampOrNull);
-            if (moves.Count == 0) return moves;
+            if (moves.Count == 0 && state.RenamesSeen == seen) return moves;
             store.Save(state);
+            if (moves.Count == 0) return moves;
             MoveHashes(moves, log);
             log.Info($"AudioRemover: {moves.Count} video{(moves.Count == 1 ? "" : "s")} moved since an earlier run; their records and backups now follow them" +
                      string.Concat(moves.Take(10).Select(m => $"\n    {m.From} -> {m.To}")) + (moves.Count > 10 ? $"\n    and {moves.Count - 10} more" : ""));

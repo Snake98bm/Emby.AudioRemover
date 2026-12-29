@@ -144,6 +144,9 @@ namespace Emby.AudioRemover.Core
         /// <summary>Videos put back by the restore task. They are left alone until "Re-check every video" is used.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 
+        /// <summary>Up to when MediaHealth's list of renames (<see cref="RenameList"/>) was followed, in UTC ticks. 0: never yet.</summary>
+        public long RenamesSeen { get; set; }
+
         /// <summary>
         /// Since when a video has waited for SubTools to check it. After <see cref="LongestWaitDays"/> days it is done
         /// without: SubTools may be in test mode or not cover its library, and would never get to it.
@@ -208,6 +211,7 @@ namespace Emby.AudioRemover.Core
             var copy = new AudioRemoverState
             {
                 SettingsSignature = SettingsSignature,
+                RenamesSeen = RenamesSeen,
                 Processed = new Dictionary<string, FileStamp>(Processed, StringComparer.OrdinalIgnoreCase),
                 Restored = new List<string>(Restored),
                 WaitingSince = new Dictionary<string, DateTime>(WaitingSince, StringComparer.OrdinalIgnoreCase),
