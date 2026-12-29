@@ -12,5 +12,6 @@ Movies changed, TV episodes changed, audio tracks removed, videos checked and le
 - A backup folder inside any Emby library is refused, also when that library isn't ticked here.
 - A video that was moved or renamed keeps its original hash, so subtitle sites still recognize it.
 - Hash-matched subtitles: titles with accents, other spellings of a number, or a different original title no longer count as another film.
+- A folder or episode that MediaHealth renames keeps its AudioRemover backup and records.
 - Read-only backups can be deleted by the clean-up.
 - The status lines of the update, Whisper and "Find text to remove" keep updating after the page is opened again.
