@@ -167,6 +167,11 @@ namespace Emby.AudioRemover.Core
         /// <summary>The video being changed right now, so leftovers can be cleaned up if Emby stops mid-way.</summary>
         public string InProgress { get; set; }
 
+        /// <summary>
+        /// The backup being made of <see cref="InProgress"/>: noted before the swap, cleared once the backup is on the list.
+        /// A hard stop in between would otherwise leave a backup that no list knows, or a half copy taken for one.
+        /// </summary>
+        public string InProgressBackup { get; set; }
 
         public bool IsRestored(string path) => Restored.Contains(path, StringComparer.OrdinalIgnoreCase);
 

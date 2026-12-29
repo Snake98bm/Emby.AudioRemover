@@ -22,8 +22,15 @@ namespace Emby.AudioRemover.Core
         /// <summary>Common-word hits per language, when the text was judged by its words (null when the writing system decided).</summary>
         public IDictionary<string, int> Hits { get; set; }
 
+        /// <summary>Share of the text's letters in each writing system that belongs to one language (Chinese and Japanese
+        /// characters count for both), so a two-language track isn't taken for the other language only.</summary>
+        public IDictionary<string, double> ScriptShares { get; set; }
+
         /// <summary>How many words the hits are out of.</summary>
         public int Words { get; set; }
+
+        /// <summary>How many of the words are in Latin letters.</summary>
+        public int LatinWords { get; set; }
     }
 
     /// <summary>
@@ -95,9 +102,30 @@ namespace Emby.AudioRemover.Core
         {
             var text = string.Join("\n", SrtText.Cues(subtitleText));
 
-            var script = ScriptOnlyLanguage(text);
+            var script = ScriptOnlyLanguage(text, out var shares);
             if (script != null) return script;
+            var guess = ByWords(text);
+            guess.ScriptShares = shares;
+            guess.LatinWords = LatinWord.Matches(text).Count;
+            return guess;
+        }
 
+        private static readonly Regex LatinWord = new Regex(@"[A-Za-z\u00C0-\u024F]+", RegexOptions.Compiled);
+
+        // The writing system of tags that share one with other languages, for two-language text (see ContradictsTag).
+        private static string SharedScript(string tag)
+        {
+            switch (tag)
+            {
+                case "rus": case "ukr": case "bul": case "mac": return "Cyrl";
+                case "ara": case "per": case "urd": return "Arab";
+                case "hin": case "mar": case "nep": return "Deva";
+                default: return null;
+            }
+        }
+
+        private static LanguageGuess ByWords(string text)
+        {
             var words = WordPattern.Matches(text.ToLower(CultureInfo.InvariantCulture)).Cast<Match>()
                 .Select(m => m.Value)
                 .ToList();
@@ -121,6 +149,9 @@ namespace Emby.AudioRemover.Core
             return new LanguageGuess { Language = best.Language, Hits = hits, Words = words.Count, Reason = $"{best.Hits} of {words.Count} words are common {name} words" };
         }
 
+        /// <summary>A text with this share of its letters in a language's own writing system is (also) that language.</summary>
+        public const double FairScriptShare = 0.1;
+
         /// <summary>Below this share of the tagged language's common words, the text isn't that language (real text has 25%+).</summary>
         public const double RuledOutShare = 0.05;
 
@@ -128,9 +159,13 @@ namespace Emby.AudioRemover.Core
         /// True when the text clearly isn't the tagged language even though it can't be named: e.g. a track tagged English
         /// whose text has almost none of the common English words. Only for tags with a word list.
         /// </summary>
-        public static bool RulesOutTag(LanguageGuess guess, string tag) =>
-            guess?.Hits != null && guess.Words >= MinimumWords
-            && guess.Hits.TryGetValue(tag, out var tagHits) && tagHits < guess.Words * RuledOutShare;
+        public static bool RulesOutTag(LanguageGuess guess, string tag)
+        {
+            if (guess?.Hits == null || guess.Words < MinimumWords || !guess.Hits.TryGetValue(tag, out var tagHits)) return false;
+            // A tag written in Latin letters is judged by the words in Latin letters, not by the Japanese lines beside them.
+            var words = SharedScript(tag) == null && guess.LatinWords >= MinimumWords ? Math.Min(guess.Words, guess.LatinWords) : guess.Words;
+            return tagHits < words * RuledOutShare;
+        }
 
         /// <summary>
         /// True only when the text clearly isn't in the tagged language: written in another writing system, or with the
@@ -141,14 +176,20 @@ namespace Emby.AudioRemover.Core
         {
             if (guess?.Language == null || string.Equals(guess.Language, tag, StringComparison.OrdinalIgnoreCase)) return false;
             if (guess.Hits == null) return CommonWords.ContainsKey(tag);
-            if (ScriptLanguages.Contains(tag)) return true;
+            // A Chinese line with an English line under it is still a Chinese track.
+            if (ScriptLanguages.Contains(tag))
+                return guess.ScriptShares == null || !guess.ScriptShares.TryGetValue(tag, out var share) || share < FairScriptShare;
+            var shared = SharedScript(tag);
+            if (shared != null && SharedScript(guess.Language) != shared && guess.ScriptShares != null
+                && guess.ScriptShares.TryGetValue(shared, out var written) && written >= FairScriptShare) return false;
             return guess.Hits.TryGetValue(tag, out var tagHits) && tagHits < guess.Hits[guess.Language] / 2;
         }
 
         // Writing systems that belong to one language. Cyrillic, Arabic and Devanagari are shared, so they go to the word lists.
-        private static LanguageGuess ScriptOnlyLanguage(string text)
+        private static LanguageGuess ScriptOnlyLanguage(string text, out IDictionary<string, double> shares)
         {
-            int letters = 0, greek = 0, hebrew = 0, thai = 0, hangul = 0, kana = 0, han = 0;
+            shares = null;
+            int letters = 0, cyrillic = 0, arabic = 0, devanagari = 0, greek = 0, hebrew = 0, thai = 0, hangul = 0, kana = 0, han = 0;
             foreach (var c in text)
             {
                 if (!char.IsLetter(c)) continue;
@@ -159,8 +200,17 @@ namespace Emby.AudioRemover.Core
                 else if (c >= '\uAC00' && c <= '\uD7AF') hangul++;
                 else if (c >= '\u3040' && c <= '\u30FF') kana++;
                 else if (c >= '\u4E00' && c <= '\u9FFF') han++;
+                else if (c >= '\u0400' && c <= '\u052F') cyrillic++;
+                else if (c >= '\u0600' && c <= '\u06FF') arabic++;
+                else if (c >= '\u0900' && c <= '\u097F') devanagari++;
             }
             if (letters < MinimumWords) return null;
+            shares = new Dictionary<string, double>
+            {
+                ["gre"] = (double)greek / letters, ["heb"] = (double)hebrew / letters, ["tha"] = (double)thai / letters,
+                ["kor"] = (double)hangul / letters, ["jpn"] = kana > 0 ? (double)(kana + han) / letters : 0, ["chi"] = (double)han / letters,
+                ["Cyrl"] = (double)cyrillic / letters, ["Arab"] = (double)arabic / letters, ["Deva"] = (double)devanagari / letters
+            };
 
             string language = null;
             var count = 0;

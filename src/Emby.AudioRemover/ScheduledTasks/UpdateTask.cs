@@ -152,7 +152,7 @@ namespace Emby.AudioRemover.ScheduledTasks
                 .Select(w => w.ScheduledTask?.Key));
             otherUpdateCheck = updateChecks;
             if (TaskGate.IsBusy) return "another AudioRemover task is running";
-            // New videos waiting for their run are only remembered until Emby stops.
+            // Handed to a run that is about to start; the ones still waiting are kept in a file (NewVideoWatcher).
             if (Plugin.Instance?.NewVideos.Count > 0) return "new videos are waiting for their run";
             var playing = _sessions.Sessions.Count(s => s.NowPlayingItem != null);
             if (playing > 0) return playing == 1 ? "someone is watching" : playing + " people are watching";

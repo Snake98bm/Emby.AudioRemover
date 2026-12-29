@@ -271,7 +271,7 @@ namespace Emby.AudioRemover
             try
             {
                 _lastFailure = null;
-                if (!await RemuxAndSwap(path, stamp, before, plan, options, state, ct).ConfigureAwait(false))
+                if (!await RemuxAndSwap(path, stamp, before, plan, options, state, store, ct).ConfigureAwait(false))
                 {
                     if (FailedByShare?.Invoke(path) == true)
                     {
@@ -505,7 +505,7 @@ namespace Emby.AudioRemover
         }
 
         private async Task<bool> RemuxAndSwap(string path, FileStamp stamp, ProbeResult before, AudioPlan plan, PluginOptions options,
-            AudioRemoverState state, CancellationToken ct)
+            AudioRemoverState state, StateStore store, CancellationToken ct)
         {
             var muxer = FfmpegArgs.MuxerFor(path);
             if (muxer == null)
@@ -592,7 +592,7 @@ namespace Emby.AudioRemover
                     return false;
                 }
 
-                return Swap(path, temp, plan, options, state);
+                return Swap(path, temp, plan, options, state, store);
             }
             catch (OperationCanceledException)
             {
@@ -637,7 +637,7 @@ namespace Emby.AudioRemover
         }
 
         /// <summary>A probe for a comparison only: null when it fails.</summary>
-        private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state)
+        private bool Swap(string path, string temp, AudioPlan plan, PluginOptions options, AudioRemoverState state, StateStore store = null)
         {
             var from = MovedVideos.StampOrNull(path);
             // The backup that holds this video's original is kept; a backup of an earlier file of the same name is not it.
@@ -648,9 +648,20 @@ namespace Emby.AudioRemover
             else if (kept != null && !BackupLedger.For(state, path).Any(b => BackupLedger.IsOurOutput(b, from)))
                 _log.Info("AudioRemover: {0} was changed by SubTools (or only its date was reset) since AudioRemover wrote it; its first backup stays the original", path);
 
+            // Noted before the swap: if Emby stops hard in the middle, the next start knows which backup was being made.
+            var planned = kept == null ? BackupPaths.For(path, options.BackupMode, options.BackupFolder) : null;
+            if (planned != null && store != null)
+            {
+                state.InProgressBackup = planned;
+                store.Save(state);
+            }
             var result = BackupManager.ReplaceVideo(path, temp, options.BackupMode, options.BackupFolder, kept?.BackupPath);
+            var written = result.Success ? MovedVideos.StampOrNull(path) : null;
             // What was changed, for the restore list (and its "Why" filter).
-            BackupLedger.Record(state, path, result, kept, replaced, result.Success ? MovedVideos.StampOrNull(path) : null, BackupNotes.Describe(plan), from);
+            BackupLedger.Record(state, path, result, kept, replaced, written, BackupNotes.Describe(plan), from);
+            RewriteList.Add(path, from, written);
+            state.InProgressBackup = null;
+            store?.Save(state);
             if (result.OlderBackupTo != null)
                 _log.Info("AudioRemover: the backup {0} belongs to an earlier file of that name; renamed it to {1}", result.OlderBackupFrom, result.OlderBackupTo);
             if (!result.Success)

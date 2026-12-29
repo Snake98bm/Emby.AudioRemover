@@ -119,7 +119,51 @@ namespace Emby.AudioRemover.Core
                     throw new IOException("the record of today's downloads can't be read: " + ex.Message, ex);
                 }
             }
-            return all.Values.Where(r => r != null && r.CheckedUtc.Date == utcDay.Date).Sum(r => (r.Downloaded?.Count ?? 0) + r.Rejected);
+            return all.Values.Where(r => r != null && r.CheckedUtc.Date == utcDay.Date).Sum(r => (r.Downloaded?.Count ?? 0) + r.Rejected)
+                   + FindSubtitlesOn(utcDay);
+        }
+
+        /// <summary>What Find subtitles (in SubTools) keeps of a download; only the parts needed here.</summary>
+        public class FinderRecord
+        {
+            public List<FinderDownload> Entries { get; set; }
+        }
+
+        public class FinderDownload
+        {
+            public DateTime Utc { get; set; }
+            public string Account { get; set; }
+            public bool Counted { get; set; } = true;
+        }
+
+        private const string FinderFile = "SubFinder.downloads.json";
+        private static readonly Dictionary<string, (FileStamp Version, List<FinderDownload> Recent)> FinderRead =
+            new Dictionary<string, (FileStamp, List<FinderDownload>)>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Find subtitles' downloads through Emby's account that day: they come off the same allowance.</summary>
+        private int FindSubtitlesOn(DateTime utcDay)
+        {
+            var path = Path.Combine(Path.GetDirectoryName(_path) ?? "", FinderFile);
+            var version = MovedVideos.StampOrNull(path);
+            if (version == null) return 0;
+            lock (FinderRead)
+            {
+                if (!FinderRead.TryGetValue(path, out var known) || !version.Matches(known.Version))
+                {
+                    try
+                    {
+                        var entries = _json.DeserializeFromFile<FinderRecord>(path)?.Entries ?? new List<FinderDownload>();
+                        known = (version, entries.Where(e => e != null && e.Counted && e.Utc >= DateTime.UtcNow.Date.AddDays(-2)
+                                                             && string.Equals(e.Account, "emby", StringComparison.OrdinalIgnoreCase)).ToList());
+                        FinderRead[path] = known;
+                    }
+                    catch (Exception)
+                    {
+                        // Being written right now: the last count, or none known yet.
+                    }
+                }
+                return known.Recent?.Count(e => e.Utc.Date == utcDay.Date) ?? 0;
+            }
         }
 
         public Dictionary<string, OriginalHash> Load()
@@ -175,12 +219,49 @@ namespace Emby.AudioRemover.Core
                 {
                     var all = LoadForChange();
                     all[videoPath] = record;
-                    var temp = _path + ".tmp";
-                    _json.SerializeToFile(all, temp);
-                    if (File.Exists(_path)) File.Replace(temp, _path, null);
-                    else File.Move(temp, _path);
+                    Write(all);
                 }
             }
+        }
+
+        /// <summary>
+        /// Moved videos keep their original hash: subtitle sites know that one, not the hash of the file as it is now. A
+        /// record at the new path stays only when there's none at the old one.
+        /// </summary>
+        public int ApplyMoves(IEnumerable<KeyValuePair<string, string>> moves)
+        {
+            var list = moves.Where(m => m.Key != null && m.Value != null && !string.Equals(m.Key, m.Value, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (list.Count == 0 || !File.Exists(_path)) return 0;
+            var moved = 0;
+            lock (InProcess)
+            using (OpenLock())
+            {
+                var all = LoadForChange();
+                // Taken out first, then put back: A may have moved to where B was.
+                var taken = new List<KeyValuePair<string, OriginalHash>>();
+                foreach (var m in list)
+                    if (all.TryGetValue(m.Key, out var record))
+                    {
+                        all.Remove(m.Key);
+                        taken.Add(new KeyValuePair<string, OriginalHash>(m.Value, record));
+                    }
+                foreach (var t in taken)
+                {
+                    all[t.Key] = t.Value;
+                    moved++;
+                }
+                if (moved == 0) return 0;
+                Write(all);
+            }
+            return moved;
+        }
+
+        private void Write(Dictionary<string, OriginalHash> all)
+        {
+            var temp = _path + ".tmp";
+            _json.SerializeToFile(all, temp);
+            if (File.Exists(_path)) File.Replace(temp, _path, null);
+            else File.Move(temp, _path);
         }
 
         private FileStream OpenLock()
@@ -453,6 +534,14 @@ namespace Emby.AudioRemover.Core
                 try
                 {
                     // Saved before the next video takes its turn, so the daily count is right for it.
+                    if (!finished && mode == HashMode.Download && record.Downloaded.Count + record.Rejected > 0)
+                    {
+                        // Stopped or failed part-way: what was downloaded still counts for the day, and the rest is looked
+                        // up again.
+                        record.Unfinished = true;
+                        result.Downloaded.AddRange(record.Downloaded);
+                        _store.Add(path, record);
+                    }
                     if (mode == HashMode.Download && finished) _store.Add(path, record);
                 }
                 catch (Exception ex)
@@ -495,7 +584,7 @@ namespace Emby.AudioRemover.Core
         private static string WrongTitle(BaseItem item, string releaseName) =>
             item is MediaBrowser.Controller.Entities.TV.Episode episode
                 ? HashMatchTitle.WhyNotEpisode(releaseName, episode.ParentIndexNumber, episode.IndexNumber)
-                : HashMatchTitle.WhyNotMovie(releaseName, item.Name, item.ProductionYear);
+                : HashMatchTitle.WhyNotMovie(releaseName, item.Name, item.ProductionYear, 1, item.OriginalTitle, true);
 
         private bool HasProvider(BaseItem item)
         {

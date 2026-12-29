@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using Emby.AudioRemover.Core;
 using Emby.AudioRemover.ScheduledTasks;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
@@ -76,18 +77,25 @@ namespace Emby.AudioRemover
         private readonly ITaskManager _taskManager;
         private readonly ILogger _log;
         private readonly PendingVideos _waiting = new PendingVideos();
+        private readonly string _waitingFile;
         private readonly object _timerLock = new object();
         private Timer _timer;
 
-        public NewVideoWatcher(ILibraryManager libraryManager, ITaskManager taskManager, ILogManager logManager)
+        public NewVideoWatcher(ILibraryManager libraryManager, ITaskManager taskManager, ILogManager logManager, IApplicationPaths appPaths)
         {
             _libraryManager = libraryManager;
             _taskManager = taskManager;
             _log = logManager.GetLogger("AudioRemover");
+            _waitingFile = System.IO.Path.Combine(appPaths.PluginConfigurationsPath, "Emby.AudioRemover.new-videos.txt");
             _instance = this;
         }
 
-        public void Run() => _libraryManager.ItemAdded += OnItemAdded;
+        public void Run()
+        {
+            _libraryManager.ItemAdded += OnItemAdded;
+            // Videos an Emby restart caught waiting.
+            if (_waiting.KeepIn(_waitingFile) > 0) StartTimer(WaitAfterLastVideo);
+        }
 
         public void Dispose()
         {

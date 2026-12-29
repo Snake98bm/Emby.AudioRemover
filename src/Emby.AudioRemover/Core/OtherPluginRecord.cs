@@ -71,7 +71,44 @@ namespace Emby.AudioRemover.Core
             }
         }
 
+        /// <summary>Another plugin's list of rewrites (<see cref="RewriteList"/>), read again when it changed.</summary>
+        private sealed class Rewrites
+        {
+            private readonly string _path;
+            private FileStamp _version;
+            private List<RewriteList.Rewrite> _read;
+
+            public Rewrites(string path)
+            {
+                _path = path;
+            }
+
+            /// <summary>What the file with this size and date was made from. Not by path: the video may have been moved since.</summary>
+            public List<FileStamp> StartOf(FileStamp file)
+            {
+                lock (this)
+                {
+                    var version = MovedVideos.StampOrNull(_path);
+                    if (version == null) return new List<FileStamp>();
+                    if (_read == null || !version.Matches(_version))
+                    {
+                        try
+                        {
+                            _read = RewriteList.Read(_path);
+                            _version = version;
+                        }
+                        catch (Exception)
+                        {
+                            if (_read == null) return new List<FileStamp>();
+                        }
+                    }
+                    return _read.Where(r => r.To.Matches(file)).Select(r => r.From).ToList();
+                }
+            }
+        }
+
         private readonly List<Source> _sources;
+        private readonly List<Rewrites> _rewrites = new List<Rewrites>();
         private readonly Func<string, FileStamp> _stampOf;
 
         public OtherPluginRecord(string configurationsFolder, IJsonSerializer json)
@@ -81,6 +118,8 @@ namespace Emby.AudioRemover.Core
                 var path = Path.Combine(configurationsFolder, name);
                 return new Source { Version = () => MovedVideos.StampOrNull(path), Read = () => json.DeserializeFromFile<SavedState>(path)?.Backups };
             }).ToList();
+            _rewrites = new[] { RewriteList.SubToolsFile, RewriteList.MediaHealthFile }
+                .Select(name => new Rewrites(RewriteList.PathIn(configurationsFolder, name))).ToList();
             _stampOf = MovedVideos.StampOrNull;
         }
 
@@ -98,7 +137,8 @@ namespace Emby.AudioRemover.Core
                                        && string.Equals(b.OriginalPath, path, StringComparison.OrdinalIgnoreCase));
 
         /// <summary>Whether the file as it is now was written by one of the other plugins.</summary>
-        public bool Wrote(string path, FileStamp current) => WroteIt(path, current).Any();
+        public bool Wrote(string path, FileStamp current) =>
+            WroteIt(path, current).Any() || (current != null && _rewrites.Any(r => r.StartOf(current).Count > 0));
 
         /// <summary>
         /// Whether the other plugins made the present file, in one or more steps, out of <paramref name="ours"/>, the file
@@ -121,6 +161,12 @@ namespace Emby.AudioRemover.Core
                     if (from.Count == 0 && b.BackupPath != null && _stampOf(b.BackupPath) is FileStamp kept) from.Add(kept);
                     if (from.Any(ours.Matches)) return true;
                     foreach (var x in from) todo.Push(x);
+                }
+                // Also rewrites whose backup is gone, or that made none.
+                foreach (var x in _rewrites.SelectMany(r => r.StartOf(file)))
+                {
+                    if (ours.Matches(x)) return true;
+                    todo.Push(x);
                 }
             }
             return false;
