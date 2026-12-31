@@ -89,7 +89,7 @@ namespace Emby.AudioRemover.ScheduledTasks
 
         private async Task Run(RunLog runLog, ISet<string> newVideos, CancellationToken cancellationToken, IProgress<double> progress)
         {
-            var options = Plugin.Instance.Options;
+            var options = Plugin.Instance.OptionsForRun();
             var processor = _newProcessor(runLog);
             var version = typeof(Plugin).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             runLog.Summary("AudioRemover {0} starting{1}{2}. Details: {3}", version,
@@ -114,6 +114,9 @@ namespace Emby.AudioRemover.ScheduledTasks
             }
 
             var state = _store.Load();
+            var putBack = Leftovers.PutBackMissing(state);
+            foreach (var line in putBack) _log.Warn("AudioRemover: " + line);
+            if (putBack.Count > 0) _store.Save(state);
             if (state.InProgress != null)
             {
                 var repaired = Leftovers.RepairSwap(state);
@@ -143,7 +146,10 @@ namespace Emby.AudioRemover.ScheduledTasks
                 state.ForgetEverything();
                 _store.Save(state);
                 options.ReprocessAll = false;
-                Plugin.Instance.Save(options);
+                // The settings as they are now, not as this run started with them: what was saved on the page meanwhile stays.
+                var current = Plugin.Instance.OptionsForEditing();
+                current.ReprocessAll = false;
+                Plugin.Instance.Save(current);
             }
 
             var settings = MediaProcessor.SettingsFrom(options);
@@ -506,6 +512,9 @@ namespace Emby.AudioRemover.ScheduledTasks
         {
             try { return File.Exists(path); } catch (Exception) { return false; }
         }
+
+        /// <summary>The backup's video isn't there, so the backup may be the only copy.</summary>
+        internal static bool MayBeOnlyCopy(BackupEntry entry) => !SafeExists(entry.OriginalPath);
 
         internal struct OldBackupResult
         {
