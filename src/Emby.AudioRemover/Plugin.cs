@@ -501,7 +501,7 @@ namespace Emby.AudioRemover
             PluginVersion.Parse(VersionText),
             PluginFile(),
             Path.Combine(_applicationHost.Resolve<IApplicationPaths>().PluginConfigurationsPath, "audioremover-update"))
-        { Beta = Options.UpdateToBeta };
+        { Beta = Options.UpdateToBeta, EmbyStartedUtc = Updater.ProcessStart() };
 
         // Set by "Install now": the next update run installs even when installing automatically is off.
         private int _updateInstallClick;
