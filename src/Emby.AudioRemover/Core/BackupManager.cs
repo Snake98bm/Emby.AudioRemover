@@ -20,6 +20,12 @@ namespace Emby.AudioRemover.Core
         /// </summary>
         public string OlderBackupFrom { get; set; }
         public string OlderBackupTo { get; set; }
+
+        /// <summary>
+        /// Set when the swap failed half-way and the original couldn't be put back either: where the original is now.
+        /// The video itself is missing until <see cref="Leftovers.PutBackMissing"/> has moved it back.
+        /// </summary>
+        public string OriginalAt { get; set; }
     }
 
     public static class BackupManager
@@ -107,7 +113,8 @@ namespace Emby.AudioRemover.Core
                     return new ReplaceResult
                     {
                         Message = "could not move the new file into place (" + ex.Message + ") and could not put the original back (" + back.Message +
-                                  "); the original is at " + from,
+                                  "); the original is at " + from + " and is put back as soon as that works",
+                        OriginalAt = from,
                         OlderBackupFrom = olderFrom, OlderBackupTo = olderTo
                     };
                 }

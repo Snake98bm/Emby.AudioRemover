@@ -162,9 +162,12 @@ namespace Emby.AudioRemover.ScheduledTasks
 
         private void Run(RunLog runLog, CancellationToken cancellationToken, IProgress<double> progress, List<string> ticked)
         {
-            var options = Plugin.Instance.Options;
+            var options = Plugin.Instance.OptionsForRun();
             var filter = options.OnlyPathContains?.Trim();
             var state = _store.Load();
+            var putBack = Leftovers.PutBackMissing(state);
+            foreach (var line in putBack) _log.Warn("AudioRemover: " + line);
+            if (putBack.Count > 0) _store.Save(state);
             if (state.InProgress != null)
             {
                 var repaired = Leftovers.RepairSwap(state);

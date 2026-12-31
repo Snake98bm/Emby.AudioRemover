@@ -675,6 +675,9 @@ namespace Emby.AudioRemover.Core
                 await Clips(videoPath, stream, ClipStarts(durationSeconds, LanguageVote.ConfirmClips, 0.1, 0.9), _checkModel, ct).ConfigureAwait(false),
                 _checkModel);
 
+        /// <summary>Cutting a short clip takes seconds, so ffmpeg writing nothing for this long hangs on the file or its share.</summary>
+        internal static readonly TimeSpan ClipStall = TimeSpan.FromMinutes(5);
+
         private async Task<List<(string, double)>> Clips(string videoPath, ProbeStream stream, IEnumerable<double> starts, string model, CancellationToken ct)
         {
             var clips = new List<(string, double)>();
@@ -683,7 +686,7 @@ namespace Emby.AudioRemover.Core
                 var wav = Path.Combine(Path.GetTempPath(), "audioremover-" + Guid.NewGuid().ToString("N") + ".wav");
                 try
                 {
-                    var cut = await _runner.RunFfmpeg(FfmpegArgs.AudioClip(videoPath, stream.index, start, ClipSeconds, wav), ct).ConfigureAwait(false);
+                    var cut = await _runner.RunFfmpeg(FfmpegArgs.AudioClip(videoPath, stream.index, start, ClipSeconds, wav), ct, null, wav, ClipStall).ConfigureAwait(false);
                     if (!cut.Success || !File.Exists(wav)) continue;
 
                     var threads = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));

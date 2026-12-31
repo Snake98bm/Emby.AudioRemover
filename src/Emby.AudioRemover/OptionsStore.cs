@@ -19,40 +19,53 @@ namespace Emby.AudioRemover
         private readonly IJsonSerializer _json;
         private readonly ILogger _log;
         private readonly object _lock = new object();
+        private readonly Core.SettingsFile<PluginOptions> _file;
         private PluginOptions _options;
+        private string _said;
 
         public OptionsStore(string configurationsFolder, string pluginName, IJsonSerializer json, ILogger log)
         {
             FilePath = Path.Combine(configurationsFolder, pluginName + ".json");
             _json = json;
             _log = log;
+            _file = new Core.SettingsFile<PluginOptions>(FilePath,
+                stream => (PluginOptions)new PluginOptions().DeserializeFromJsonStream(stream, _json),
+                (options, stream) => _json.SerializeToStream(options, stream, new JsonSerializerOptions { Indent = true }));
         }
 
         public string FilePath { get; }
+
+        /// <summary>For a run: never the settings of a new install in place of ones that can't be read just now.</summary>
+        public PluginOptions GetForRun()
+        {
+            lock (_lock)
+            {
+                var options = Get();
+                if (_file.Blocked) throw new IOException(_file.Problem);
+                return options;
+            }
+        }
+
+        /// <summary>What is wrong with the settings file, for the settings page; null when all is well.</summary>
+        public string Problem { get { lock (_lock) { Get(); return _file.Problem; } } }
 
         public PluginOptions Get()
         {
             lock (_lock)
             {
                 if (_options != null) return _options;
-                _options = new PluginOptions();
-                try
+                var saved = _file.Load();
+                if (_file.Problem != null && _file.Problem != _said) _log.Error("AudioRemover: {0}", _file.Problem);
+                _said = _file.Problem;
+                var options = saved ?? new PluginOptions();
+                if (saved != null)
                 {
-                    if (File.Exists(FilePath))
-                    {
-                        using (var stream = File.OpenRead(FilePath))
-                        {
-                            _options = (PluginOptions)new PluginOptions().DeserializeFromJsonStream(stream, _json);
-                        }
-                        _options.ClearDisplayOnlyFields();
-                        _options.CarryOverOldSettings();
-                    }
+                    options.ClearDisplayOnlyFields();
+                    options.CarryOverOldSettings();
                 }
-                catch (Exception ex)
-                {
-                    _log.ErrorException("AudioRemover: could not read settings from {0}, using defaults", ex, FilePath);
-                }
-                return _options;
+                // The file is there but can't be opened: not remembered, so the next call looks again.
+                if (!_file.Blocked) _options = options;
+                return options;
             }
         }
 
@@ -60,7 +73,10 @@ namespace Emby.AudioRemover
         {
             lock (_lock)
             {
-                return Clone(Get());
+                var options = Get();
+                // An edit of settings that couldn't be read would end up over the real ones.
+                if (_file.Blocked) throw new IOException(_file.Problem);
+                return Clone(options);
             }
         }
 
@@ -70,11 +86,8 @@ namespace Emby.AudioRemover
             {
                 var clean = Clone(options);
                 clean.ClearDisplayOnlyFields();
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                using (var stream = new FileStream(FilePath, FileMode.Create, FileAccess.Write))
-                {
-                    _json.SerializeToStream(clean, stream, new JsonSerializerOptions { Indent = true });
-                }
+                if (_options == null) Get();
+                _file.Save(clean);
                 _options = clean;
             }
         }

@@ -31,6 +31,12 @@ namespace Emby.AudioRemover
         /// <summary>The settings as a JSON object of name → value text.</summary>
         public string Json { get; set; }
 
+        /// <summary>
+        /// "Re-check every video" was changed on this page. Otherwise it stays as it is saved: a run turns it off, and a page
+        /// opened before that would turn it on again.
+        /// </summary>
+        public bool RecheckChanged { get; set; }
+
         /// <summary>"Suggested text" as it is in the box, and as the page last showed it; null when the page didn't show it.</summary>
         public string SuggestedText { get; set; }
         public string SuggestedTextShown { get; set; }
@@ -228,6 +234,9 @@ namespace Emby.AudioRemover
     {
         public string Title { get; set; }
         public string Description { get; set; }
+
+        /// <summary>A problem to show above everything, e.g. a settings file that couldn't be read; null when there is none.</summary>
+        public string Banner { get; set; }
         public List<TabDto> Tabs { get; set; }
         public Dictionary<string, string> Values { get; set; }
         public List<OptionDto> Libraries { get; set; }
@@ -345,6 +354,7 @@ namespace Emby.AudioRemover
             {
                 Title = "AudioRemover v" + Plugin.VersionText + (Plugin.IsBeta ? " (beta)" : ""),
                 Description = PluginOptions.PageDescription,
+                Banner = plugin.SettingsProblem,
                 Tabs = SettingsLayout.Page(),
                 Values = SettingsLayout.Values(options),
                 Libraries = plugin.LibraryChoices().Select(c => new OptionDto { Value = c.Value, Name = c.Name }).ToList(),
@@ -372,7 +382,7 @@ namespace Emby.AudioRemover
         public object Post(SaveSettings request)
         {
             var plugin = Plugin;
-            var (options, problem) = Read(request.Json);
+            var (options, problem) = Read(request.Json, request.RecheckChanged);
             if (problem != null) return new SaveResultDto { Ok = false, Message = "Not saved: " + problem };
 
             // Lines taken out of, typed in or changed in "Suggested text" are kept in the suggestions file.
@@ -388,7 +398,7 @@ namespace Emby.AudioRemover
         }
 
         /// <summary>The saved settings with the page's values on top, or what's wrong with them.</summary>
-        private (PluginOptions Options, string Problem) Read(string json)
+        private (PluginOptions Options, string Problem) Read(string json, bool recheckChanged)
         {
             Dictionary<string, string> values;
             try
@@ -400,6 +410,7 @@ namespace Emby.AudioRemover
                 return (null, "couldn't read the settings: " + ex.Message);
             }
 
+            if (!recheckChanged) values.Remove(nameof(PluginOptions.ReprocessAll));
             var options = Plugin.OptionsForEditing();
             var problem = SettingsLayout.Apply(options, values);
             if (problem == null)
@@ -551,7 +562,6 @@ namespace Emby.AudioRemover
             var name = logs.Contains(request.Name) ? request.Name : logs.FirstOrDefault();
             if (name == null) return new LogViewDto { Text = "No runs yet." };
 
-            var key = Plugin.LogLinkKey.Current(DateTime.UtcNow);
             string text;
             try { text = name == RunLog.ChangesFileName ? RunLog.ReadChanges(_logDirectory) : RunLog.ReadForDisplay(_logDirectory, name); }
             catch (Exception ex) { text = "Couldn't read the run log: " + ex.Message; }
@@ -559,8 +569,8 @@ namespace Emby.AudioRemover
             {
                 Name = name,
                 Text = text,
-                OpenUrl = GetAudioRemoverLog.Link(name, key, download: false),
-                DownloadUrl = GetAudioRemoverLog.Link(name, key, download: true)
+                OpenUrl = GetAudioRemoverLog.Link(name, download: false),
+                DownloadUrl = GetAudioRemoverLog.Link(name, download: true)
             };
         }
 

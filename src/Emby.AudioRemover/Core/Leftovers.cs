@@ -97,6 +97,57 @@ namespace Emby.AudioRemover.Core
             }
         }
 
+        /// <summary>Notes a file whose original a failed swap couldn't put back, so it is tried again.</summary>
+        internal static void NoteMissing(AudioRemoverState state, string path, ReplaceResult result)
+        {
+            if (result.OriginalAt == null) return;
+            lock (state)
+            {
+                state.MissingOriginals.RemoveAll(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase));
+                state.MissingOriginals.Add(new MissingOriginal { Path = path, From = result.OriginalAt });
+            }
+        }
+
+        /// <summary>
+        /// Puts back the originals that a failed swap left under another name. What can't be reached yet stays noted for the
+        /// next time; a file that is there again (put back by hand, or a new copy) is left alone.
+        /// </summary>
+        /// <returns>What was done, for the log.</returns>
+        public static List<string> PutBackMissing(AudioRemoverState state)
+        {
+            var done = new List<string>();
+            lock (state)
+            {
+                foreach (var missing in state.MissingOriginals.ToArray())
+                {
+                    try
+                    {
+                        if (File.Exists(missing.Path))
+                        {
+                            state.MissingOriginals.Remove(missing);
+                            continue;
+                        }
+                        if (File.Exists(missing.From))
+                        {
+                            File.Move(missing.From, missing.Path);
+                            state.MissingOriginals.Remove(missing);
+                            done.Add("put the original of " + missing.Path + " back from " + missing.From);
+                        }
+                        else if (BackupCleanup.ConfirmedGone(missing.From) && BackupCleanup.ConfirmedGone(missing.Path))
+                        {
+                            state.MissingOriginals.Remove(missing);
+                            done.Add("the original of " + missing.Path + " is no longer at " + missing.From + "; moved or deleted by hand");
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Tried again the next time.
+                    }
+                }
+            }
+            return done;
+        }
+
         /// <returns>The files that were deleted.</returns>
         public static List<string> Clean(string videoPath)
         {

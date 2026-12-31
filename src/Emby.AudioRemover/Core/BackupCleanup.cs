@@ -83,6 +83,11 @@ namespace Emby.AudioRemover.Core
             public long Bytes { get; set; }
             /// <summary>False: this backup may be the only copy (its video is missing or empty), so it is never deleted.</summary>
             public bool CanDelete { get; set; }
+            /// <summary>
+            /// It looks like the backup of a video on the restore list that was moved or renamed, or a listed one seen through
+            /// another spelling of the share: shown, but only deleted when it is ticked by hand.
+            /// </summary>
+            public bool MayBeListed { get; set; }
         }
 
         /// <summary>"Movie.mkv.audioremover.bak" and "Movie.mkv.audioremover.bak.older-20261201-141500" → "Movie.mkv"; else null.</summary>
@@ -104,8 +109,9 @@ namespace Emby.AudioRemover.Core
         /// A subtitle file's backup can always be: AudioRemover also backs up subtitle files it deletes on purpose.
         /// Folders that can't be read are skipped and counted in <paramref name="unreadable"/>.
         /// </summary>
+        /// <param name="entries">The restore list, to notice a backup on it that has moved.</param>
         public static List<Orphan> FindOrphans(IEnumerable<string> roots, IEnumerable<string> listed, out int unreadable,
-            CancellationToken cancel = default(CancellationToken))
+            CancellationToken cancel = default(CancellationToken), IEnumerable<BackupEntry> entries = null)
         {
             var known = new HashSet<string>(listed.Where(p => !string.IsNullOrEmpty(p)), StringComparer.OrdinalIgnoreCase);
             var found = new List<Orphan>();
@@ -155,8 +161,33 @@ namespace Emby.AudioRemover.Core
                     found.Add(new Orphan { Path = file, OriginalPath = original, Bytes = bytes, CanDelete = subtitle || originalBytes > 0 });
                 }
             }
+            MarkMoved(found, entries);
             return found.OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase).ToList();
         }
+
+        private static void MarkMoved(List<Orphan> found, IEnumerable<BackupEntry> entries)
+        {
+            if (found.Count == 0 || entries == null) return;
+            var listed = entries.Where(e => !string.IsNullOrEmpty(e?.BackupPath)).ToList();
+            // By name first: only the listed backups with the same file name are looked at on the disk.
+            var byName = listed.ToLookup(e => NameOf(e.BackupPath), StringComparer.OrdinalIgnoreCase);
+            // The original's size, for a video that was renamed: its backup has another name now.
+            var bySize = listed.Where(e => e.StartedFrom?.Count > 0 && e.StartedFrom[0] != null).ToLookup(e => e.StartedFrom[0].Size);
+            foreach (var orphan in found)
+            {
+                var stamp = MovedVideos.StampOrNull(orphan.Path);
+                orphan.MayBeListed =
+                    byName[NameOf(orphan.Path)].Any(e =>
+                    {
+                        var there = MovedVideos.StampOrNull(e.BackupPath);
+                        return there == null || there.Matches(stamp);
+                    })
+                    || (stamp != null && bySize[stamp.Size].Any(e => e.StartedFrom[0].Matches(stamp) && MovedVideos.StampOrNull(e.BackupPath) == null));
+            }
+        }
+
+        // The state may come from a server with the other kind of slash.
+        private static string NameOf(string path) => path.Substring(path.LastIndexOfAny(new[] { '/', '\\' }) + 1);
 
         public static string Size(long bytes)
         {

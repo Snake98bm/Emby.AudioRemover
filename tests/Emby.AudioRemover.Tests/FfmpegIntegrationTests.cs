@@ -36,6 +36,7 @@ public sealed class FfmpegIntegrationTests : IDisposable
 
     private void RequireFfmpeg()
     {
+        if (_runner == null && Environment.GetEnvironmentVariable("AUDIOREMOVER_NEED_FFMPEG") == "1") Assert.Fail("ffmpeg is needed here and wasn't found");
         if (_runner == null) Assert.Skip("Emby's ffmpeg not found in tools/ffmpeg (or AUDIOREMOVER_FFMPEG_DIR)");
     }
 

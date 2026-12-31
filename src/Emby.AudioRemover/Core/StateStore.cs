@@ -74,6 +74,13 @@ namespace Emby.AudioRemover.Core
         public const int CurrentChecks = 1;
     }
 
+    /// <summary>A file whose original is waiting under another name to be put back (see <see cref="Leftovers.PutBackMissing"/>).</summary>
+    public class MissingOriginal
+    {
+        public string Path { get; set; }
+        public string From { get; set; }
+    }
+
     public class RunSummary
     {
         public DateTime FinishedUtc { get; set; }
@@ -176,6 +183,9 @@ namespace Emby.AudioRemover.Core
         /// </summary>
         public string InProgressBackup { get; set; }
 
+        /// <summary>Files a failed swap left without their original (the share went away in between), and where it is.</summary>
+        public List<MissingOriginal> MissingOriginals { get; set; } = new List<MissingOriginal>();
+
         public bool IsRestored(string path) => Restored.Contains(path, StringComparer.OrdinalIgnoreCase);
 
         public void MarkRestored(string path)
@@ -272,6 +282,8 @@ namespace Emby.AudioRemover.Core
                 state.Processed = new Dictionary<string, FileStamp>(state.Processed ?? new Dictionary<string, FileStamp>(), StringComparer.OrdinalIgnoreCase);
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();
+                state.MissingOriginals = (state.MissingOriginals ?? new List<MissingOriginal>())
+                    .Where(m => !string.IsNullOrEmpty(m?.Path) && !string.IsNullOrEmpty(m.From)).ToList();
                 state.Failures = new Dictionary<string, FailureRecord>(state.Failures ?? new Dictionary<string, FailureRecord>(), StringComparer.OrdinalIgnoreCase);
                 return state;
             }

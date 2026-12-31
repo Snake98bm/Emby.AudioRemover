@@ -71,7 +71,7 @@ namespace Emby.AudioRemover
                 {
                     Directory.CreateDirectory(directory);
                     var path = Path.Combine(directory, ChangesFileName);
-                    File.AppendAllText(path, $"{now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}", new UTF8Encoding(false));
+                    File.AppendAllText(path, now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + $" {text}{Environment.NewLine}", new UTF8Encoding(false));
                     TrimChanges(path, ChangesMaxBytes);
                 }
             }
@@ -87,11 +87,22 @@ namespace Emby.AudioRemover
             var start = lines.Length / 2;
             // An entry starts with its date; the lines after it (keep:, remove:) belong to it.
             while (start < lines.Length && !StartsWithDate(lines[start])) start++;
+            // Nothing that looks like an entry: left as it is, rather than emptied.
+            if (start >= lines.Length) return;
             File.WriteAllLines(path, lines.Skip(start), new UTF8Encoding(false));
         }
 
-        private static bool StartsWithDate(string line) =>
-            line.Length >= 19 && DateTime.TryParseExact(line.Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+        // Up to 1.3.0 the time was written the way the server's language does: "14.05.09" on a Finnish or Danish one.
+        private static readonly string[] EntryDates = { "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH.mm.ss" };
+
+        /// <summary>An entry of the changes list starts with its date and time, 19 characters.</summary>
+        internal static bool EntryDate(string line, out DateTime when)
+        {
+            when = default(DateTime);
+            return line.Length >= 19 && DateTime.TryParseExact(line.Substring(0, 19), EntryDates, CultureInfo.InvariantCulture, DateTimeStyles.None, out when);
+        }
+
+        private static bool StartsWithDate(string line) => EntryDate(line, out _);
 
         public static bool HasChanges(string directory) => File.Exists(Path.Combine(directory, ChangesFileName));
 
@@ -132,7 +143,7 @@ namespace Emby.AudioRemover
             // One place is left for the log about to be written.
             DeleteOldFiles(logDirectory, prefix, KeepFiles - 1, days, MaxFiles - 1, DateTime.UtcNow);
 
-            FilePath = Path.Combine(logDirectory, $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            FilePath = Path.Combine(logDirectory, prefix + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".txt");
             _writer = new StreamWriter(new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false))
             {
                 AutoFlush = true
@@ -216,7 +227,7 @@ namespace Emby.AudioRemover
 
             lock (_lock)
             {
-                _writer.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {severity,-5} {text}");
+                _writer.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + $" {severity,-5} {text}");
             }
         }
 

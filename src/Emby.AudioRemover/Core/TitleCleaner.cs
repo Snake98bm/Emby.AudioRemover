@@ -33,7 +33,7 @@ namespace Emby.AudioRemover.Core
 
         private static readonly Regex Spaces = new Regex(@"\s{2,}", RegexOptions.CultureInvariant);
 
-        private static readonly char[] LeftoverSeparators = { ' ', '-', '_', '|', '~', ':', '@', '•', '·', '–', '—', '/', '\\', ';', '+', '*', '#', '=' };
+        private static readonly char[] LeftoverSeparators = { ' ', '-', '_', '|', '~', ':', '@', '•', '·', '–', '—', '/', '\\', ';', '+', '*', '#', '=', ',' };
 
         // "My Movie (2020).mkv": the downloaded file's name.
         private static readonly Regex FileName = new Regex(@"\.(?:mkv|mk3d|mp4|m4v|avi|ts|m2ts|mts|mov|webm|wmv|mpg|mpeg)$", Options);
@@ -175,11 +175,19 @@ namespace Emby.AudioRemover.Core
 
         private static bool IsRegex(string entry) => entry.Length > 2 && entry[0] == '/' && entry[entry.Length - 1] == '/';
 
-        // A regex is never split at its commas ("/a{1,3}/").
+        // "[Group, 1080p]": one tag in brackets, so its comma is part of it. "[A], [B]" is still two entries.
+        private static bool IsOneTag(string line)
+        {
+            if (line.Length < 3) return false;
+            var close = line[0] == '[' ? ']' : line[0] == '(' ? ')' : line[0] == '{' ? '}' : '\0';
+            return close != '\0' && line.IndexOf(close) == line.Length - 1;
+        }
+
+        // A regex is never split at its commas ("/a{1,3}/"), nor is a tag in brackets.
         private static List<string> Parse(string list) =>
             (list ?? string.Empty).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => line.Trim())
-                .SelectMany(line => IsRegex(line) ? new[] { line } : line.Split(','))
+                .SelectMany(line => IsRegex(line) || IsOneTag(line) ? new[] { line } : line.Split(','))
                 .Select(e => e.Trim())
                 .Where(e => e.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase)

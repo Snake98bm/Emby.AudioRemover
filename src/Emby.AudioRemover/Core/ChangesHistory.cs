@@ -55,7 +55,7 @@ namespace Emby.AudioRemover.Core
             ChangedVideo current = null;
             foreach (var line in (text ?? "").Split('\n').Select(l => l.TrimEnd('\r')))
             {
-                if (line.Length > 19 && DateTime.TryParseExact(line.Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var when))
+                if (line.Length > 19 && RunLog.EntryDate(line, out var when))
                 {
                     current = null;
                     if (string.CompareOrdinal(line, 19, Changed, 0, Changed.Length) != 0) continue;

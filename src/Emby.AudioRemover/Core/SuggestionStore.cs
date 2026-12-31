@@ -26,13 +26,12 @@ namespace Emby.AudioRemover.Core
     {
         // Static: the run and the settings page each reach the file, and their changes must not undo each other.
         private static readonly object Lock = new object();
-        private readonly string _path;
-        private readonly IJsonSerializer _json;
+        private readonly SettingsFile<SuggestionData> _file;
 
         public SuggestionStore(string folder, IJsonSerializer json)
         {
-            _path = Path.Combine(folder, "Emby.AudioRemover.suggestions.json");
-            _json = json;
+            _file = new SettingsFile<SuggestionData>(Path.Combine(folder, "Emby.AudioRemover.suggestions.json"),
+                stream => json.DeserializeFromStream<SuggestionData>(stream), (data, stream) => json.SerializeToStream(data, stream));
         }
 
         public SuggestionData Read()
@@ -47,23 +46,16 @@ namespace Emby.AudioRemover.Core
             {
                 var data = Load();
                 change(data);
-                Directory.CreateDirectory(Path.GetDirectoryName(_path));
-                _json.SerializeToFile(data, _path);
+                // In use by something else (a virus scanner, a backup): what it holds isn't written over. Only suggestions, so
+                // this change is let go rather than stopping a run or the page.
+                if (!_file.Blocked) _file.Save(data);
             }
         }
 
         private SuggestionData Load()
         {
-            SuggestionData data = null;
-            try
-            {
-                if (File.Exists(_path)) data = _json.DeserializeFromFile<SuggestionData>(_path);
-            }
-            catch (Exception)
-            {
-                // Only suggestions: a damaged file starts over rather than stopping a run or the page.
-            }
-            data = data ?? new SuggestionData();
+            // A damaged file goes on from the save before it.
+            var data = _file.Load() ?? new SuggestionData();
 
             // The file's own dictionary minds capitals; one entry per word whatever its capitals.
             var seen = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);

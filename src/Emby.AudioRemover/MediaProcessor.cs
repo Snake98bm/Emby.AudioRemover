@@ -266,6 +266,9 @@ namespace Emby.AudioRemover
                 return Outcome.NoSpace;
             }
 
+            // A video that an earlier swap left without its file (the share went away in between) comes first.
+            foreach (var line in Leftovers.PutBackMissing(state)) _log.Warn("AudioRemover: " + line);
+
             state.InProgress = path;
             store.Save(state);
             try
@@ -659,6 +662,7 @@ namespace Emby.AudioRemover
             var written = result.Success ? MovedVideos.StampOrNull(path) : null;
             // What was changed, for the restore list (and its "Why" filter).
             BackupLedger.Record(state, path, result, kept, replaced, written, BackupNotes.Describe(plan), from);
+            Leftovers.NoteMissing(state, path, result);
             RewriteList.Add(path, from, written);
             state.InProgressBackup = null;
             store?.Save(state);
